@@ -33,7 +33,7 @@
 //   +0x18 コマンドデータの位置、+0x1C その大きさ、+0x20 フラグ、+0x24 アドレス、
 //   +0x28 種類（先頭の1バイトが、セグメントの番号。.o の cseg=1、gdseg=5、ユーザー定義=7 を見た）、
 //   +0x2C 0
-//   フラグの bit2 は bss（生データなし。ローダは 0 で埋める）。.ex では 0x1000 が足される
+//   フラグの意味は、下の HUSEG_FLAG_*（bit2 の bss は、生データなし。ローダは 0 で埋める）。.ex では 0x1000 が足される
 //
 // 【公開シンボル表の値】（4バイト）
 //   .o: 0xA0、セグメント番号（1バイト）、セグメント内のオフセット（2バイト）
@@ -65,8 +65,13 @@ namespace hufile {
 #define	HUFILE_SEGNAME_SIZE		(16)
 #define	HUFILE_SEGMENT_MAX		(4096)		// 読むときの上限（fxlk の既定は64）
 
-// セグメントのフラグ
+// セグメントのフラグ（実物の .o のセグメントから読み取った。標準の cseg=1、dseg=2、bseg=4、gdseg=0x42、gbseg=0x44、
+// zseg=0x84。fxcc の #pragma defseg でも、同じ値になることを確かめた）
+#define	HUSEG_FLAG_TEXT			(0x00000001u)	// text（コード）
+#define	HUSEG_FLAG_DATA			(0x00000002u)	// data
 #define	HUSEG_FLAG_BSS			(0x00000004u)	// bss。生データを持たない
+#define	HUSEG_FLAG_OFFSET		(0x00000040u)	// offset クラス（gp 相対）
+#define	HUSEG_FLAG_ZERO			(0x00000080u)	// zero クラス（zero レジスタ相対）
 #define	HUSEG_FLAG_EXE			(0x00001000u)	// .ex で足される
 
 // セグメントの種類の先頭1バイト（種類 = セグメント番号）
@@ -126,12 +131,15 @@ struct HUFILE {
 //     オペランド: 先頭が 0xFF なら外部シンボル（番号2バイト。1から）、それ以外はセグメント番号とオフセット(2バイト)
 //   記録(フラグ 0x81): 0x81、種類(2バイト)、オペランド5バイト（先頭 0x00、絶対アドレス4バイト）
 //   種類:
-//     0x03 32ビット（.long）、0x05 16ビットのオフセット（gp 相対と思われる）
+//     0x03 32ビット（.long）、0x05 ld、st などの16ビットのオフセット（zero 相対にも gp 相対にも使われる。
+//          どちらかは参照先のセグメントのクラスで決まる。fxcc の zero、near の実物で確認した）
 //     0x10 lo（下位16ビット。movea、ld、st のオフセット）、0x17 hi1（上位16ビット+ビット15。movhi）
 //     0x1B jal の26ビット相対
 //   上のほかの記録（フラグ 0x82、0x84、0x88、0x89 など。式の形に見える）は、解釈しない。decodeRelocs は失敗する
 // 【CAUTION】
-//   - 種類 0x03、0x05 の意味は、使われ方（データの中身、シンボル名）からの推測
+//   - 種類 0x03 の意味は、使われ方（データの中身）からの推測
+//   - 種類 0x05 は、fxcc の zero、near、#pragma defseg の実物（zero、offset クラスのセグメントを参照する ld、st）に
+//     現れることを確認した。値の作り方（zero は絶対アドレス、offset は gp からの差）は、FXLK.TXT と FXAS.TXT からの推測
 //   - 0x81 の絶対アドレスは、_STARTUP.O の jal（0xFFF0000C）だけが実物
 //   - 位置の差が 0xFFFF を超えるときの形は、見ていない（encodeRelocs は失敗にする）
 //   - 位置の差 0 は終端。先頭（位置0）に記録があるときの形は、見ていない

@@ -353,6 +353,116 @@ static void testSpecial(void)
 	CHECK(err.find("gp") != std::string::npos);
 }
 
+static void testClasses(void)
+{
+	// フラグで zero、offset クラスを見分ける。名前は何でもよい（Zx、Gx、Gy は fxcc の #pragma defseg と同じ名前の例）
+	// cseg: nop@0 の後ろに、ld（16ビットのオフセット）が 3 つ（位置 2、6、10）
+	HUFILE a;
+	init(&a, HUKIND_OBJ);
+	HUSEGMENT *cs = AddSeg(&a, "cseg", 1, 1, 12);
+	std::vector<HURELOC> r;
+	r.push_back(Rel(2, HUREL_KIND_DISP16, 7, 4));					// Zx の +4（zero クラス）
+	r.push_back(Rel(6, HUREL_KIND_DISP16, 8, 0));					// Gx の先頭（offset クラス）
+	r.push_back(Rel(10, HUREL_KIND_DISP16, 9, 0));					// Gy の先頭（offset クラス）
+	SetRelocs(cs, r);
+	AddSeg(&a, "Gx", 8, HUSEG_FLAG_DATA | HUSEG_FLAG_OFFSET, 4);
+	AddSeg(&a, "Gy", 9, HUSEG_FLAG_BSS | HUSEG_FLAG_OFFSET, 4);
+	AddSeg(&a, "Zx", 7, HUSEG_FLAG_BSS | HUSEG_FLAG_ZERO, 8);
+
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	LKPLACE pz, pg;
+	pz.segments.push_back("Zx");
+	pz.address = 0x7F00;
+	pz.maxSize = 0;
+	pg.segments.push_back("Gx");
+	pg.segments.push_back("Gy");
+	pg.address = 0x20000;
+	pg.maxSize = 0;
+	cfg.places.push_back(pz);
+	cfg.places.push_back(pg);
+	HUFILE out;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	if (!err.empty()) { printf("  %s\n", err.c_str()); }
+	const HUSEGMENT *s = FindSeg(&out, "cseg");
+	// gp = 一番低い offset クラス（Gx）+ 0x8000 = 0x28000 
+	CHECK_EQ(Hw(s, 2), 0x7F04);			// Qa: 絶対アドレス 0x7F04
+	CHECK_EQ(Hw(s, 6), 0x8000);			// Gx: 0x20000 - 0x28000 = -0x8000
+	CHECK_EQ(Hw(s, 10), 0x8004);		// Gy: 0x20004 - 0x28000 = -0x7FFC
+	CHECK_EQ(FindSeg(&out, "Zx")->flags, 0x1084);
+	CHECK_EQ(FindSeg(&out, "Gx")->flags, 0x1042);
+	// 標準の gdseg があれば、その先頭が基準になる 
+	HUFILE d;
+	init(&d, HUKIND_OBJ);
+	AddSeg(&d, "gdseg", 5, 0x42, 4);
+	objs.push_back(Obj("d.o", d));
+	cfg.places.clear();
+	pg.segments.clear();
+	pg.segments.push_back("Gx");
+	pg.segments.push_back("Gy");
+	pg.address = 0x20004;
+	cfg.places.push_back(pz);
+	cfg.places.push_back(pg);
+	LKPLACE pd;
+	pd.segments.push_back("gdseg");
+	pd.address = 0x20000;
+	pd.maxSize = 0;
+	cfg.places.push_back(pd);
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	s = FindSeg(&out, "cseg");
+	CHECK_EQ(Hw(s, 6), 0x8004);			// Gx: 0x20004 - 0x28000
+	// zero クラスは、符号付き16ビットの範囲だけ: 0x7FFF まで、0xFFFF8000 から。Qa は Zx の +4 
+	std::vector<LKOBJECT> zo;
+	zo.push_back(Obj("a.o", a));
+	struct ZCase { u32 zxBase; bool ok; u32 field; };
+	const ZCase cases[] = {
+		{ 0x7FFB, true, 0x7FFF },		// Qa = 0x7FFF
+		{ 0x7FFC, false, 0 },			// Qa = 0x8000
+		{ 0xFFFF8000u, true, 0x8004 },	// Qa = 0xFFFF8004
+		{ 0xFFFF7FFCu, true, 0x8000 },	// Qa = 0xFFFF8000
+		{ 0xFFFF7FFBu, false, 0 },		// Qa = 0xFFFF7FFF
+	};
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		LKCONFIG c2;
+		initConfig(&c2);
+		c2.noOverlapCheck = true;
+		LKPLACE q1, q2;
+		q1.segments.push_back("Zx");
+		q1.address = cases[i].zxBase;
+		q1.maxSize = 0;
+		q2.segments.push_back("Gx");
+		q2.segments.push_back("Gy");
+		q2.address = 0x20000;
+		q2.maxSize = 0;
+		c2.places.push_back(q1);
+		c2.places.push_back(q2);
+		bool ok = link(&zo, &libs, &c2, &out, &err);
+		CHECK(ok == cases[i].ok);
+		if (ok && cases[i].ok) {
+			CHECK_EQ(Hw(FindSeg(&out, "cseg"), 2), cases[i].field);
+		}
+		if (!ok && !cases[i].ok) {
+			CHECK(err.find("16") != std::string::npos);
+		}
+	}
+	// 普通のセグメント（text、data）への参照はエラー 
+	HUFILE e;
+	init(&e, HUKIND_OBJ);
+	HUSEGMENT *es = AddSeg(&e, "cseg", 1, 1, 8);
+	std::vector<HURELOC> er;
+	er.push_back(Rel(2, HUREL_KIND_DISP16, 1, 0));
+	SetRelocs(es, er);
+	objs.clear();
+	objs.push_back(Obj("e.o", e));
+	cfg.places.clear();
+	cfg.noOverlapCheck = false;
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+}
+
 static void testErrors(void)
 {
 	HUFILE a, b, out;
@@ -632,14 +742,62 @@ static void testSamples(void)
 	printf("  LIST1.O + PIOLIB.A: LIST1.EX と一致（セグメントと公開シンボル。デバッグ情報は除く）\n");
 }
 
+// fxcc で作った .o（zero、near、#pragma defseg）を、リンクできるか
+static void testFxccSamples(void)
+{
+	const char *dir = getenv("C62DEV_SAMPLES");
+	if (dir == nullptr) {
+		return;
+	}
+	std::vector<u8> bin;
+	if (!ReadFile(std::string(dir) + "/TEST2A.O", &bin)) {
+		printf("  TEST2A.O: なし\n");
+		return;
+	}
+	LKOBJECT obj;
+	obj.name = "TEST2A.O";
+	std::string err;
+	CHECK(load(bin.data(), bin.size(), &obj.file, &err));
+	std::vector<LKOBJECT> objs;
+	objs.push_back(obj);
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	LKPLACE pz, pg;
+	pz.segments.push_back("Zx");
+	pz.address = 0x7F00;
+	pz.maxSize = 0;
+	pg.segments.push_back("Gx");
+	pg.segments.push_back("Gy");
+	pg.address = 0x20000;
+	pg.maxSize = 0;
+	cfg.places.push_back(pz);
+	cfg.places.push_back(pg);
+	HUFILE out;
+	bool ok = link(&objs, &libs, &cfg, &out, &err);
+	if (!ok) { printf("  %s\n", err.c_str()); }
+	CHECK(ok);
+	if (!ok) {
+		return;
+	}
+	const HUSEGMENT *s = FindSeg(&out, "cseg");
+	CHECK_EQ(Hw(s, 2), 0x8000);			// Qb（Gx の先頭）: 0x20000 - (0x20000 + 0x8000)
+	CHECK_EQ(Hw(s, 6), 0x8004);			// Qc（Gy の先頭）: 0x20004 - 0x28000
+	CHECK_EQ(Hw(s, 22), 0x7F00);		// Qa（Zx の先頭、zero クラスの絶対アドレス）
+	CHECK_EQ(Hw(s, 16), 0x801C);		// Qd（Dx。cseg の直後）の lo
+	printf("  TEST2A.O: zero、offset クラスをリンクできた\n");
+}
+
 int main(void)
 {
 	testBasic();
 	testLibrary();
 	testSpecial();
+	testClasses();
 	testErrors();
 	testBss();
 	testSamples();
+	testFxccSamples();
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail == 0 ? 0 : 1);
 }

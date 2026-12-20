@@ -365,7 +365,7 @@ static void testSamples(void)
 		return;
 	}
 	// フォルダーの中の、これらの名前を探す（なければ飛ばす） 
-	const char *names[] = { "LIST1.O", "LIST1.EX", "_STACK.O", "_STARTUP.O", "p_entry.o" };
+	const char *names[] = { "LIST1.O", "LIST1.EX", "_STACK.O", "_STARTUP.O", "p_entry.o", "TEST1.O", "TEST2A.O", "TEST2B.O" };
 	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
 		std::string path = std::string(dir) + "/" + names[i];
 		FILE *fp = fopen(path.c_str(), "rb");

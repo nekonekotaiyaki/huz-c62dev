@@ -46,3 +46,9 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
 - `src/lk/lkrun.*`: ファイルの読み書き。入力は、中身の識別子で .o と .A を見分ける。出力は .ex だけ
 - `src/lk/main.cpp`: `huzlk`。LIST1.O + PIOLIB.A をリンクして、LIST1.EX と同じ内容になることを確認済み
 - 後回しにした項目は `docs/todo.md`
+
+## セグメントのクラス（fxcc の実物から）
+- フラグ: text = 0x01、data = 0x02、bss = 0x04、offset（gp 相対）= 0x40、zero = 0x80。標準の gdseg = 0x42、gbseg = 0x44、zseg = 0x84
+- リロケーション 0x05 は、zero 相対にも gp 相対にも使う ld、st の16ビット。zero は絶対アドレス（0x0000〜0x7FFF、0xFFFF8000〜）、
+  offset は gp との差。リンカーは、参照先のセグメントのクラス（フラグ）で、どちらかを決める
+- ROM のコードは 0xFFFFC000 付近にあるので、zero 相対でアクセスできる範囲に入る（システム領域 0x0000〜0x7FFF も同じ）
