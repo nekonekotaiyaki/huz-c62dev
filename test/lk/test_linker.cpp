@@ -600,7 +600,7 @@ static void testErrors(void)
 	objs.push_back(Obj("b.o", b));
 	cfg.places.clear();
 	CHECK(!link(&objs, &libs, &cfg, &out, &err));
-	CHECK(err.find("奇数") != std::string::npos);
+	CHECK(err.find("odd") != std::string::npos);
 
 	// 未対応のリロケーション、bss のリロケーション、外部シンボルの番号が範囲外 
 	MakeA(&a);

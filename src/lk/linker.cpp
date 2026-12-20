@@ -121,7 +121,7 @@ static bool GpBase(const WORK *w, u32 *value)
 static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std::string *err)
 {
 	if (file->kind != HUKIND_OBJ) {
-		return (SetError(err, name + ": オブジェクトファイル（.o）ではない"));
+		return (SetError(err, name + ": illegal object file"));
 	}
 	LINKOBJ o;
 	o.name = name;
@@ -129,7 +129,7 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 	for (size_t i = 0; i < o.file.segments.size(); i++) {
 		u32 id = HUSEG_KIND_NO(o.file.segments[i].kind);
 		if (o.idToSeg.count(id) != 0) {
-			return (SetError(err, name + ": セグメントの種類番号が重なっている: " + Hex(id)));
+			return (SetError(err, name + ": duplicate segment id: " + Hex(id)));
 		}
 		o.idToSeg[id] = (int)i;
 	}
@@ -137,15 +137,15 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 	for (size_t i = 0; i < o.file.publics.size(); i++) {
 		const HUSYMBOL *p = &o.file.publics[i];
 		if ((p->value >> 24) != HUSYM_ATTR) {
-			return (SetError(err, name + ": 公開シンボル " + p->name + " の属性が 0xA0 ではない"));
+			return (SetError(err, name + ": symbol " + p->name + " has illegal attribute (not 0xA0)"));
 		}
 		u32 id = HUSYM_OBJ_SEG(p->value);
 		std::map<u32, int>::const_iterator it = o.idToSeg.find(id);
 		if (it == o.idToSeg.end()) {
-			return (SetError(err, name + ": 公開シンボル " + p->name + " のセグメント番号が、ファイルにない: " + Hex(id)));
+			return (SetError(err, name + ": symbol " + p->name + " refers to unknown segment id: " + Hex(id)));
 		}
 		if (w->symbols.count(p->name) != 0) {
-			return (SetError(err, name + ": 公開シンボル " + p->name + " が、" + w->objs[w->symbols[p->name].obj].name + " と重なっている"));
+			return (SetError(err, name + ": symbol " + p->name + " multi definition (also in " + w->objs[w->symbols[p->name].obj].name + ")"));
 		}
 		SYMBOL s;
 		s.obj = index;
@@ -175,7 +175,7 @@ static bool BuildLibIndex(WORK *w, std::string *err)
 			const HULIBMEMBER *mem = &lib->lib.members[m];
 			std::string e;
 			if (!load(mem->data.data(), mem->data.size(), &w->memberFiles[l][m], &e)) {
-				return (SetError(err, lib->name + ": 部品 " + mem->name + ": " + e));
+				return (SetError(err, lib->name + ": member " + mem->name + ": " + e));
 			}
 			for (size_t i = 0; i < w->memberFiles[l][m].publics.size(); i++) {
 				const std::string *n = &w->memberFiles[l][m].publics[i].name;
@@ -257,10 +257,10 @@ static bool BuildGroups(WORK *w, std::string *err)
 			}
 			GROUP *g = &found[it->second];
 			if (g->flags != seg->flags) {
-				return (SetError(err, o->name + ": セグメント " + seg->name + " のフラグが、他の部品と違う: " + Hex(seg->flags) + " と " + Hex(g->flags)));
+				return (SetError(err, o->name + ": segment " + seg->name + " flags differ from other objects: " + Hex(seg->flags) + " and " + Hex(g->flags)));
 			}
 			if ((u64)g->size + seg->size > 0xFFFFFFFFull) {
-				return (SetError(err, "セグメント " + seg->name + " が大きすぎる"));
+				return (SetError(err, "segment " + seg->name + " too large"));
 			}
 			o->segGroup[s] = it->second;
 			o->segOffset[s] = g->size;
@@ -321,17 +321,17 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 			}
 			GROUP *g = &w->groups[it->second];
 			if (g->placed) {
-				return (SetError(err, "セグメント " + g->name + " の配置指定が重なっている"));
+				return (SetError(err, "segment " + g->name + " placement overlapped"));
 			}
 			g->base = (u32)cursor;
 			g->placed = true;
 			cursor += g->size;
 			if (cursor > 0x100000000ull) {
-				return (SetError(err, "セグメント " + g->name + " が、32ビットのアドレスを超える"));
+				return (SetError(err, "segment " + g->name + " exceeds 32 bit address"));
 			}
 		}
 		if ((pl->maxSize != 0) && (cursor - pl->address > pl->maxSize)) {
-			return (SetError(err, "配置指定 " + Hex(pl->address) + " の大きさが、指定を超えている"));
+			return (SetError(err, "placement " + Hex(pl->address) + " exceeds specified size"));
 		}
 	}
 	u64 cursor = cfg->base;
@@ -344,7 +344,7 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 		g->placed = true;
 		cursor += g->size;
 		if (cursor > 0x100000000ull) {
-			return (SetError(err, "セグメント " + g->name + " が、32ビットのアドレスを超える"));
+			return (SetError(err, "segment " + g->name + " exceeds 32 bit address"));
 		}
 	}
 	// 重なりの確認 
@@ -359,7 +359,7 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 				continue;
 			}
 			if (((u64)x->base < (u64)y->base + y->size) && ((u64)y->base < (u64)x->base + x->size)) {
-				return (SetError(err, "セグメント " + x->name + " と " + y->name + " が重なっている"));
+				return (SetError(err, "segment " + x->name + " and " + y->name + " overlapped"));
 			}
 		}
 	}
@@ -425,7 +425,7 @@ static bool Target(const WORK *w, int objIndex, const HURELOC *r, u32 *value, in
 	}
 	if (r->seg == HUREL_SEG_EXTERN) {
 		if ((r->value == 0) || (r->value > o->file.externs.size())) {
-			return (SetError(err, o->name + ": 外部シンボルの番号が範囲外: " + Hex(r->value)));
+			return (SetError(err, o->name + ": extern symbol index out of range: " + Hex(r->value)));
 		}
 		const std::string *name = &o->file.externs[r->value - 1];
 		std::map<std::string, SYMBOL>::const_iterator it = w->symbols.find(*name);
@@ -438,11 +438,11 @@ static bool Target(const WORK *w, int objIndex, const HURELOC *r, u32 *value, in
 			*group = -1;		// 特殊シンボルは、gp 相対（種類 0x05）の参照先にはできない
 			return (true);
 		}
-		return (SetError(err, o->name + ": 未定義のシンボル: " + *name));
+		return (SetError(err, o->name + ": undefined symbol: " + *name));
 	}
 	std::map<u32, int>::const_iterator it = o->idToSeg.find(r->seg);
 	if (it == o->idToSeg.end()) {
-		return (SetError(err, o->name + ": リロケーションのセグメント番号が、ファイルにない: " + Hex(r->seg)));
+		return (SetError(err, o->name + ": relocation refers to unknown segment id: " + Hex(r->seg)));
 	}
 	int g = o->segGroup[it->second];
 	*value = w->groups[g].base + o->segOffset[it->second] + r->value;
@@ -466,7 +466,7 @@ static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::st
 	GROUP *g = &w->groups[o->segGroup[segIndex]];
 	u32 fieldSize = ((r->kind == HUREL_KIND_JAL26) || (r->kind == HUREL_KIND_WORD32)) ? 4 : 2;
 	if ((u64)r->pos + fieldSize > seg->size) {
-		return (SetError(err, o->name + ": リロケーションの位置がセグメント " + seg->name + " の外: " + Hex(r->pos)));
+		return (SetError(err, o->name + ": relocation position outside segment " + seg->name + ": " + Hex(r->pos)));
 	}
 	u8 *p = &g->data[o->segOffset[segIndex] + r->pos];
 
@@ -490,7 +490,7 @@ static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::st
 		break;
 	}
 	if (!zero) {
-		return (SetError(err, o->name + ": 書き込み場所に値がある（加算値は未対応）: " + seg->name + "+" + Hex(r->pos)));
+		return (SetError(err, o->name + ": value exists at relocation place (addend not supported): " + seg->name + "+" + Hex(r->pos)));
 	}
 
 	switch (r->kind) {
@@ -521,10 +521,10 @@ static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::st
 			off = (s32)(value - gp);
 		}
 		else {
-			return (SetError(err, o->name + ": 16ビットのオフセット（種類 0x05）の参照先が、zero、offset クラスのセグメントではない: " + seg->name + "+" + Hex(r->pos)));
+			return (SetError(err, o->name + ": 16 bit offset (kind 0x05) target is not in a zero/offset class segment: " + seg->name + "+" + Hex(r->pos)));
 		}
 		if ((off < -0x8000) || (off > 0x7FFF)) {
-			return (SetError(err, o->name + ": 16ビットの範囲（zero または gp 相対）を超えている: " + seg->name + "+" + Hex(r->pos)));
+			return (SetError(err, o->name + ": 16 bit offset out of range (zero or gp relative): " + seg->name + "+" + Hex(r->pos)));
 		}
 		p[0] = (u8)off;
 		p[1] = (u8)((u32)off >> 8);
@@ -534,10 +534,10 @@ static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::st
 		u32 pc = g->base + o->segOffset[segIndex] + r->pos;
 		s32 disp = (s32)(value - pc);
 		if ((disp & 1) != 0) {
-			return (SetError(err, o->name + ": 分岐先が奇数アドレス: " + seg->name + "+" + Hex(r->pos)));
+			return (SetError(err, o->name + ": jump target is odd address: " + seg->name + "+" + Hex(r->pos)));
 		}
 		if ((disp < -0x2000000) || (disp > 0x1FFFFFF)) {
-			return (SetError(err, o->name + ": 分岐の範囲（26ビット）を超えている: " + seg->name + "+" + Hex(r->pos)));
+			return (SetError(err, o->name + ": relative jump out of range (26 bit): " + seg->name + "+" + Hex(r->pos)));
 		}
 		u32 d = (u32)disp;
 		hw1 |= (d >> 16) & 0x3FF;
@@ -549,7 +549,7 @@ static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::st
 		break;
 	}
 	default:
-		return (SetError(err, o->name + ": 未対応のリロケーションの種類"));
+		return (SetError(err, o->name + ": unsupported relocation kind"));
 	}
 	return (true);
 }
@@ -604,7 +604,7 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 		}
 	}
 	if (!undefined.empty()) {
-		std::string msg = "未定義のシンボル:";
+		std::string msg = "undefined symbol(s):";
 		for (std::set<std::string>::const_iterator it = undefined.begin(); it != undefined.end(); ++it) {
 			msg += " " + *it;
 		}
@@ -621,10 +621,10 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 			std::vector<HURELOC> relocs;
 			std::string e;
 			if (!decodeRelocs(&seg->cmd, &relocs, &e)) {
-				return (SetError(err, w.objs[i].name + ": セグメント " + seg->name + ": " + e));
+				return (SetError(err, w.objs[i].name + ": segment " + seg->name + ": " + e));
 			}
 			if (!relocs.empty() && (seg->flags & HUSEG_FLAG_BSS)) {
-				return (SetError(err, w.objs[i].name + ": bss セグメント " + seg->name + " にリロケーションがある"));
+				return (SetError(err, w.objs[i].name + ": bss segment " + seg->name + " has relocation"));
 			}
 			for (size_t k = 0; k < relocs.size(); k++) {
 				if (!Apply(&w, (int)i, (int)s, &relocs[k], err)) {
@@ -653,7 +653,7 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 			const std::string *n = &w.objs[i].file.publics[k].name;
 			u32 addr = SymbolAddress(&w, &w.symbols[*n]);
 			if (addr > 0x00FFFFFFu) {
-				return (SetError(err, "公開シンボル " + *n + " のアドレスが24ビットを超える: " + Hex(addr)));
+				return (SetError(err, "symbol " + *n + " address exceeds 24 bit: " + Hex(addr)));
 			}
 			HUSYMBOL s;
 			s.name = *n;

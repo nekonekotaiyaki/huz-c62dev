@@ -17,6 +17,11 @@ namespace lk {
 // 成功なら 0、失敗なら 1 を返す
 int run(const std::vector<std::string> *args, FILE *out, FILE *errOut);
 
+// タイトル（バージョンと著作権）を出力する
+void printBanner(FILE *out);
+// 使い方を出力する
+void printUsage(FILE *out, const char *prog);
+
 }	// lk
 }	// c62dev
 
