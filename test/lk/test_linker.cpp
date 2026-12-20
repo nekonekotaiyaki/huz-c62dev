@@ -1,0 +1,636 @@
+//--------------------------------------------------------------------------------------------------
+// File		: test_linker.cpp
+// Desc		: リンカーのテスト。入力は、コードで組み立てる（実物は置かない）。
+//			: 環境変数 C62DEV_SAMPLES に、LIST1.O、LIST1.EX、PIOLIB.A の入ったフォルダーを入れると、
+//			: LIST1.O と PIOLIB.A をリンクした結果が LIST1.EX と一致することも調べる（なければ飛ばす）
+//--------------------------------------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "lk/linker.h"
+
+using namespace c62dev::hufile;
+using namespace c62dev::lk;
+
+static int gFail = 0;
+static int gCount = 0;
+
+#define	CHECK(cond)	do { gCount++; if (!(cond)) { gFail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#define	CHECK_EQ(a, b)	do { gCount++; if ((u64)(a) != (u64)(b)) { gFail++; printf("FAIL %s:%d: %s == %s (0x%llX vs 0x%llX)\n", __FILE__, __LINE__, #a, #b, (unsigned long long)(a), (unsigned long long)(b)); } } while (0)
+
+// セグメントを足す。id は種類番号
+static HUSEGMENT *AddSeg(HUFILE *f, const char *name, u32 id, u32 flags, u32 size)
+{
+	HUSEGMENT s;
+	s.name = name; s.flags = flags; s.address = 0; s.kind = HUSEG_KIND_MAKE(id); s.extra = 0; s.size = size;
+	if (!(flags & HUSEG_FLAG_BSS)) {
+		s.data.assign(size, 0);
+	}
+	f->segments.push_back(s);
+	return (&f->segments.back());
+}
+
+static void AddPub(HUFILE *f, const char *name, u32 id, u32 off)
+{
+	HUSYMBOL s = { name, HUSYM_OBJ_MAKE(id, off) };
+	f->publics.push_back(s);
+}
+
+static void SetRelocs(HUSEGMENT *s, const std::vector<HURELOC> &r)
+{
+	std::string err;
+	encodeRelocs(&r, &s->cmd, &err);
+}
+
+static HURELOC Rel(u32 pos, u16 kind, u8 seg, u32 value)
+{
+	HURELOC r = { pos, HUREL_FLAG_REF, kind, seg, value };
+	return (r);
+}
+
+static void SetHw(HUSEGMENT *s, u32 pos, u32 v)
+{
+	s->data[pos] = (u8)v;
+	s->data[pos + 1] = (u8)(v >> 8);
+}
+
+static u32 Hw(const HUSEGMENT *s, u32 pos)
+{
+	return ((u32)s->data[pos] | ((u32)s->data[pos + 1] << 8));
+}
+
+static const HUSEGMENT *FindSeg(const HUFILE *f, const char *name)
+{
+	for (size_t i = 0; i < f->segments.size(); i++) {
+		if (f->segments[i].name == name) {
+			return (&f->segments[i]);
+		}
+	}
+	return (nullptr);
+}
+
+static u32 PubAddr(const HUFILE *f, const char *name)
+{
+	for (size_t i = 0; i < f->publics.size(); i++) {
+		if (f->publics[i].name == name) {
+			return (HUSYM_EXE_ADDR(f->publics[i].value));
+		}
+	}
+	return (0xFFFFFFFFu);
+}
+
+// 基本の2ファイル 
+//   A: cseg 16バイト（movhi@0、movea@4、jal@8、word32@12）、dseg 8バイト
+//   B: cseg 8バイト（func = +4）、dseg 8バイト（sym_b = +0）
+static void MakeA(HUFILE *a)
+{
+	init(a, HUKIND_OBJ);
+	HUSEGMENT *cs = AddSeg(a, "cseg", 1, 1, 16);
+	SetHw(cs, 0, 0xE000); SetHw(cs, 4, 0xA000); SetHw(cs, 8, 0xAC00);
+	std::vector<HURELOC> r;
+	r.push_back(Rel(2, HUREL_KIND_HI1, HUREL_SEG_EXTERN, 1));
+	r.push_back(Rel(6, HUREL_KIND_LO16, HUREL_SEG_EXTERN, 1));
+	r.push_back(Rel(8, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 2));
+	r.push_back(Rel(12, HUREL_KIND_WORD32, 2, 4));
+	SetRelocs(cs, r);
+	AddSeg(a, "dseg", 2, 1, 8);
+	AddPub(a, "main", 1, 0);
+	a->externs.push_back("sym_b");
+	a->externs.push_back("func");
+}
+
+static void MakeB(HUFILE *b)
+{
+	init(b, HUKIND_OBJ);
+	HUSEGMENT *cs = AddSeg(b, "cseg", 1, 1, 8);
+	cs->data[4] = 0x11;
+	std::vector<HURELOC> r;
+	SetRelocs(cs, r);
+	AddSeg(b, "dseg", 2, 1, 8);
+	AddPub(b, "func", 1, 4);
+	AddPub(b, "sym_b", 2, 0);
+}
+
+static LKOBJECT Obj(const char *name, const HUFILE &f)
+{
+	LKOBJECT o;
+	o.name = name;
+	o.file = f;
+	return (o);
+}
+
+static void testBasic(void)
+{
+	HUFILE a, b, out;
+	MakeA(&a);
+	MakeB(&b);
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	LKPLACE pl;
+	pl.segments.push_back("dseg");
+	pl.address = 0x18010;
+	pl.maxSize = 16;
+	cfg.places.push_back(pl);
+	cfg.stamp = 0x31000000u;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	if (!err.empty()) { printf("  %s\n", err.c_str()); }
+
+	CHECK(out.kind == HUKIND_EXE);
+	CHECK_EQ(out.stamp, 0x31000000u);
+	CHECK_EQ(out.segments.size(), 2);
+	const HUSEGMENT *cs = FindSeg(&out, "cseg");
+	const HUSEGMENT *ds = FindSeg(&out, "dseg");
+	CHECK(cs != nullptr);
+	CHECK(ds != nullptr);
+	if ((cs == nullptr) || (ds == nullptr)) {
+		return;
+	}
+	CHECK_EQ(cs->address, 0x8000);
+	CHECK_EQ(cs->size, 24);
+	CHECK_EQ(cs->flags, 0x1001);
+	CHECK_EQ(HUSEG_KIND_NO(cs->kind), 1);
+	CHECK_EQ(ds->address, 0x18010);
+	CHECK_EQ(ds->size, 16);
+	CHECK_EQ(HUSEG_KIND_NO(ds->kind), 2);
+	// 手計算: sym_b = 0x18010 + 8 = 0x18018、func = 0x8000 + 16 + 4 = 0x8014、jal の pc = 0x8008 
+	CHECK_EQ(Hw(cs, 0), 0xE000);
+	CHECK_EQ(Hw(cs, 2), 0x0002);		// hi1(0x18018) = 1 + bit15
+	CHECK_EQ(Hw(cs, 6), 0x8018);		// lo
+	CHECK_EQ(Hw(cs, 8), 0xAC00);
+	CHECK_EQ(Hw(cs, 10), 0x000C);		// 0x8014 - 0x8008
+	CHECK_EQ(Hw(cs, 12), 0x8014);		// word32 = 0x18014（A の dseg + 4）
+	CHECK_EQ(Hw(cs, 14), 0x0001);
+	CHECK_EQ(cs->data[16 + 4], 0x11);	// B の cseg は、そのまま
+	// 公開シンボルは、取り込んだ順 
+	CHECK_EQ(out.publics.size(), 3);
+	CHECK(out.publics[0].name == "main");
+	CHECK(out.publics[1].name == "func");
+	CHECK(out.publics[2].name == "sym_b");
+	CHECK_EQ(PubAddr(&out, "main"), 0x8000);
+	CHECK_EQ(PubAddr(&out, "func"), 0x8014);
+	CHECK_EQ(PubAddr(&out, "sym_b"), 0x18018);
+	CHECK_EQ(out.publics[0].value >> 24, 0xA0);
+
+	// 作ったものは、.ex として書き出して、読み直せる 
+	std::vector<u8> bin;
+	HUFILE back;
+	CHECK(save(&out, &bin, &err));
+	CHECK(load(bin.data(), bin.size(), &back, &err));
+	CHECK(back.kind == HUKIND_EXE);
+
+	// 配置指定がないときは、cseg、dseg の順に連続（dseg は cseg の直後） 
+	cfg.places.clear();
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(FindSeg(&out, "dseg")->address, 0x8000 + 24);
+	// 先頭の指定 
+	cfg.base = 0x100000;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(FindSeg(&out, "cseg")->address, 0x100000);
+	CHECK_EQ(PubAddr(&out, "func"), 0x100014);
+}
+
+static void testLibrary(void)
+{
+	// A（main）が lib_x を呼び、lib の中の x.o が lib_y を呼ぶ。y.o は x.o の後ろに取り込まれる。
+	// z.o は誰も呼ばないので、取り込まれない。位置0のリロケーションは書けないので、各 cseg は nop（2バイト）から始める
+	HUFILE a, x, y, z;
+	init(&a, HUKIND_OBJ);
+	HUSEGMENT *cs = AddSeg(&a, "cseg", 1, 1, 6);
+	SetHw(cs, 2, 0xAC00);
+	std::vector<HURELOC> r;
+	r.push_back(Rel(2, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 1));
+	SetRelocs(cs, r);
+	AddPub(&a, "main", 1, 0);
+	a.externs.push_back("lib_x");
+
+	init(&x, HUKIND_OBJ);
+	cs = AddSeg(&x, "cseg", 1, 1, 8);
+	SetHw(cs, 2, 0xAC00);
+	SetRelocs(cs, r);
+	x.segments[0].cmd.clear();
+	std::vector<HURELOC> rx;
+	rx.push_back(Rel(2, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 1));
+	SetRelocs(&x.segments[0], rx);
+	AddPub(&x, "lib_x", 1, 0);
+	x.externs.push_back("lib_y");
+
+	init(&y, HUKIND_OBJ);
+	AddSeg(&y, "cseg", 1, 1, 4);
+	AddPub(&y, "lib_y", 1, 0);
+	init(&z, HUKIND_OBJ);
+	AddSeg(&z, "cseg", 1, 1, 4);
+	AddPub(&z, "lib_z", 1, 0);
+
+	// 表の順は、z、y、x（取り込みの順が、表の順でないことを確かめる） 
+	LKLIBRARY lib;
+	lib.name = "t.A";
+	initLib(&lib.lib);
+	const HUFILE *list[] = { &z, &y, &x };
+	const char *names[] = { "z.o", "y.o", "x.o" };
+	for (int i = 0; i < 3; i++) {
+		HULIBMEMBER m;
+		memset(m.info, 0, sizeof(m.info));
+		m.name = names[i];
+		std::string err;
+		save(list[i], &m.data, &err);
+		lib.lib.members.push_back(m);
+	}
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	std::vector<LKLIBRARY> libs;
+	libs.push_back(lib);
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	HUFILE out;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	if (!err.empty()) { printf("  %s\n", err.c_str()); }
+	CHECK_EQ(out.publics.size(), 3);
+	CHECK(out.publics[0].name == "main");
+	CHECK(out.publics[1].name == "lib_x");
+	CHECK(out.publics[2].name == "lib_y");
+	CHECK_EQ(PubAddr(&out, "lib_x"), 0x8006);
+	CHECK_EQ(PubAddr(&out, "lib_y"), 0x800E);
+	const HUSEGMENT *s = FindSeg(&out, "cseg");
+	CHECK_EQ(s->size, 18);
+	CHECK_EQ(Hw(s, 4), 4);				// main の jal（pc 0x8002）: 0x8006 - 0x8002
+	CHECK_EQ(Hw(s, 6 + 4), 6);			// x の jal（pc 0x8008）: 0x800E - 0x8008
+
+	// 入力の .o が先に定義していれば、.A からは取り込まない（重複にならない） 
+	objs.push_back(Obj("y2.o", y));
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(out.publics.size(), 3);
+	CHECK(out.publics[1].name == "lib_y");
+	CHECK(out.publics[2].name == "lib_x");
+	CHECK_EQ(PubAddr(&out, "lib_y"), 0x8006);
+	CHECK_EQ(PubAddr(&out, "lib_x"), 0x800A);
+	CHECK_EQ(Hw(FindSeg(&out, "cseg"), 12), 0xAFFF);		// x の jal（pc 0x800C）: 0x8006 - 0x800C = -6
+	CHECK_EQ(Hw(FindSeg(&out, "cseg"), 14), 0xFFFA);
+}
+
+static void testSpecial(void)
+{
+	// _S、_E、gp 相対 
+	HUFILE a;
+	init(&a, HUKIND_OBJ);
+	HUSEGMENT *cs = AddSeg(&a, "cseg", 1, 1, 16);
+	SetHw(cs, 0, 0xA000); SetHw(cs, 4, 0xA000); SetHw(cs, 8, 0xA000);
+	std::vector<HURELOC> r;
+	r.push_back(Rel(2, HUREL_KIND_LO16, HUREL_SEG_EXTERN, 1));		// _Sgdseg
+	r.push_back(Rel(6, HUREL_KIND_LO16, HUREL_SEG_EXTERN, 2));		// _Ecseg
+	r.push_back(Rel(10, HUREL_KIND_DISP16, HUREL_SEG_EXTERN, 3));	// data2（gp 相対）
+	SetRelocs(cs, r);
+	AddSeg(&a, "gdseg", 5, 0x42, 16);
+	AddPub(&a, "data2", 5, 8);
+	AddPub(&a, "main", 1, 0);
+	a.externs.push_back("_Sgdseg");
+	a.externs.push_back("_Ecseg");
+	a.externs.push_back("data2");
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	LKPLACE pl;
+	pl.segments.push_back("gdseg");
+	pl.address = 0x100000;
+	pl.maxSize = 0;
+	cfg.places.push_back(pl);
+	HUFILE out;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	if (!err.empty()) { printf("  %s\n", err.c_str()); }
+	const HUSEGMENT *s = FindSeg(&out, "cseg");
+	CHECK_EQ(Hw(s, 2), 0x8000);			// _Sgdseg = 0x100000 + 0x8000 の下位16ビット
+	CHECK_EQ(Hw(s, 6), 0x800F);			// _Ecseg = 0x8000 + 16 - 1
+	CHECK_EQ(Hw(s, 10), 0x8008);		// 8 - 0x8000 の下位16ビット
+	CHECK_EQ(PubAddr(&out, "data2"), 0x100008);
+
+	// gp 相対の参照先が特殊シンボルのときは、エラー（gdseg だけの入力でも） 
+	{
+		HUFILE g;
+		init(&g, HUKIND_OBJ);
+		HUSEGMENT *gs = AddSeg(&g, "gdseg", 5, 0x42, 16);
+		std::vector<HURELOC> gr;
+		gr.push_back(Rel(2, HUREL_KIND_DISP16, HUREL_SEG_EXTERN, 1));
+		SetRelocs(gs, gr);
+		g.externs.push_back("_Sgdseg");
+		std::vector<LKOBJECT> go;
+		go.push_back(Obj("g.o", g));
+		LKCONFIG gc;
+		initConfig(&gc);
+		CHECK(!link(&go, &libs, &gc, &out, &err));
+	}
+
+	// gp 相対でない参照先、範囲外 
+	HUFILE b = a;
+	b.segments[0].cmd.clear();
+	r.clear();
+	r.push_back(Rel(2, HUREL_KIND_DISP16, 1, 0));
+	SetRelocs(&b.segments[0], r);
+	objs.clear();
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	// gp 相対の範囲外: gdseg の合計が 64KB を超えて、data2 のオフセットが 0x10008 になる
+	HUFILE big, c;
+	init(&big, HUKIND_OBJ);
+	AddSeg(&big, "gdseg", 5, 0x42, 0x10000);
+	c = a;
+	objs.clear();
+	objs.push_back(Obj("a.o", c));
+	objs.push_back(Obj("big.o", big));
+	cfg.places.clear();
+	CHECK(link(&objs, &libs, &cfg, &out, &err));			// a が先なら、data2 のオフセットは 8
+	objs.clear();
+	objs.push_back(Obj("big.o", big));
+	objs.push_back(Obj("a.o", c));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));			// big が先なら、0x10008
+	CHECK(err.find("gp") != std::string::npos);
+}
+
+static void testErrors(void)
+{
+	HUFILE a, b, out;
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	std::string err;
+
+	// 未定義 
+	MakeA(&a);
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	CHECK(err.find("sym_b") != std::string::npos);
+	CHECK(err.find("func") != std::string::npos);
+
+	// 公開シンボルの重複 
+	MakeB(&b);
+	objs.clear();
+	objs.push_back(Obj("b.o", b));
+	objs.push_back(Obj("b2.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+
+	// .ex は入力にできない 
+	HUFILE e = b;
+	e.kind = HUKIND_EXE;
+	objs.clear();
+	objs.push_back(Obj("e.ex", e));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+
+	// フラグが違う 
+	HUFILE c = b;
+	c.publics.clear();
+	c.segments[0].flags = 5;
+	c.segments[0].data.clear();
+	objs.clear();
+	MakeA(&a);
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	objs.push_back(Obj("c.o", c));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+
+	// 書き込み場所に値がある 
+	MakeA(&a);
+	MakeB(&b);
+	a.segments[0].data[2] = 1;
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	MakeA(&a);
+	a.segments[0].data[9] = 0x01;			// jal の変位の部分
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	MakeA(&a);
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+
+	// 配置が重なる、大きさの指定を超える、同じセグメントを2回指定 
+	LKPLACE pl;
+	pl.segments.push_back("dseg");
+	pl.address = 0x8004;
+	pl.maxSize = 0;
+	cfg.places.push_back(pl);
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	cfg.places[0].address = 0x20000;
+	cfg.places[0].maxSize = 15;
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	cfg.places[0].maxSize = 16;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	cfg.places.push_back(cfg.places[0]);
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	cfg.places.clear();
+
+	// jal の範囲外（26ビット = ±32MB を超える） 
+	HUFILE near, far;
+	init(&near, HUKIND_OBJ);
+	HUSEGMENT *ns = AddSeg(&near, "cseg", 1, 1, 8);
+	SetHw(ns, 2, 0xAC00);
+	std::vector<HURELOC> nr;
+	nr.push_back(Rel(2, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 1));
+	SetRelocs(ns, nr);
+	near.externs.push_back("far_func");
+	init(&far, HUKIND_OBJ);
+	AddSeg(&far, "far", 7, 1, 4);
+	AddPub(&far, "far_func", 7, 0);
+	objs.clear();
+	objs.push_back(Obj("near.o", near));
+	objs.push_back(Obj("far.o", far));
+	LKPLACE pf;
+	pf.segments.push_back("far");
+	pf.address = 0x4000000;
+	pf.maxSize = 0;
+	cfg.places.clear();
+	cfg.places.push_back(pf);
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	CHECK(err.find("26") != std::string::npos);
+	cfg.places[0].address = 0x800000;		// 範囲内なら通る
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	if (!err.empty()) { printf("  %s\n", err.c_str()); }
+	// 負の向きの境界: 変位 -0x2000000 は通り、-0x2000002 は通らない 
+	LKPLACE pc;
+	pc.segments.push_back("cseg");
+	pc.address = 0x20000FE;
+	pc.maxSize = 0;
+	cfg.places.clear();
+	cfg.places.push_back(pc);
+	pf.address = 0x100;
+	cfg.places.push_back(pf);
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	if (!err.empty()) { printf("  %s\n", err.c_str()); }
+	cfg.places[1].address = 0xFE;
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	CHECK(err.find("26") != std::string::npos);
+	cfg.places.clear();
+
+	MakeA(&a);
+	MakeB(&b);
+	b.publics[0].value = HUSYM_OBJ_MAKE(1, 5);		// func = 奇数
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	cfg.places.clear();
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	CHECK(err.find("奇数") != std::string::npos);
+
+	// 未対応のリロケーション、bss のリロケーション、外部シンボルの番号が範囲外 
+	MakeA(&a);
+	MakeB(&b);
+	a.segments[0].cmd = { 0x00, 0x02, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00 };
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	MakeA(&a);
+	std::vector<HURELOC> r;
+	r.push_back(Rel(2, HUREL_KIND_HI1, HUREL_SEG_EXTERN, 9));
+	SetRelocs(&a.segments[0], r);
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	MakeA(&a);
+	HUSEGMENT *bs = AddSeg(&a, "bseg", 3, HUSEG_FLAG_BSS | 1, 8);
+	r.clear();
+	r.push_back(Rel(2, HUREL_KIND_HI1, HUREL_SEG_EXTERN, 1));
+	SetRelocs(bs, r);
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+
+	// 位置がセグメントの外 
+	MakeA(&a);
+	r.clear();
+	r.push_back(Rel(15, HUREL_KIND_LO16, HUREL_SEG_EXTERN, 1));
+	SetRelocs(&a.segments[0], r);
+	objs.clear();
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+}
+
+static void testBss(void)
+{
+	// bss は、生データを持たない。サイズだけ連なる 
+	HUFILE a, b, out;
+	init(&a, HUKIND_OBJ);
+	AddSeg(&a, "cseg", 1, 1, 4);
+	AddSeg(&a, "bseg", 3, HUSEG_FLAG_BSS | 1, 10);
+	AddPub(&a, "main", 1, 0);
+	AddPub(&a, "buf_a", 3, 2);
+	init(&b, HUKIND_OBJ);
+	AddSeg(&b, "bseg", 3, HUSEG_FLAG_BSS | 1, 6);
+	AddPub(&b, "buf_b", 3, 0);
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	const HUSEGMENT *bs = FindSeg(&out, "bseg");
+	CHECK_EQ(bs->size, 16);
+	CHECK(bs->data.empty());
+	CHECK_EQ(bs->flags, 0x1005);
+	CHECK_EQ(bs->address, 0x8004);
+	CHECK_EQ(PubAddr(&out, "buf_a"), 0x8006);
+	CHECK_EQ(PubAddr(&out, "buf_b"), 0x800E);
+	std::vector<u8> bin;
+	CHECK(save(&out, &bin, &err));
+}
+
+static bool ReadFile(const std::string &path, std::vector<u8> *bin)
+{
+	FILE *fp = fopen(path.c_str(), "rb");
+	if (fp == nullptr) {
+		return (false);
+	}
+	u8 buf[4096];
+	size_t n;
+	bin->clear();
+	while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+		bin->insert(bin->end(), buf, buf + n);
+	}
+	fclose(fp);
+	return (true);
+}
+
+static void testSamples(void)
+{
+	const char *dir = getenv("C62DEV_SAMPLES");
+	if (dir == nullptr) {
+		printf("C62DEV_SAMPLES なし: 実物のテストは飛ばす\n");
+		return;
+	}
+	std::vector<u8> o, ex, a;
+	if (!ReadFile(std::string(dir) + "/LIST1.O", &o) || !ReadFile(std::string(dir) + "/LIST1.EX", &ex) ||
+		!ReadFile(std::string(dir) + "/PIOLIB.A", &a)) {
+		printf("  LIST1.O、LIST1.EX、PIOLIB.A がそろっていない: 飛ばす\n");
+		return;
+	}
+	std::string err;
+	LKOBJECT obj;
+	obj.name = "LIST1.O";
+	CHECK(load(o.data(), o.size(), &obj.file, &err));
+	HUFILE want;
+	CHECK(load(ex.data(), ex.size(), &want, &err));
+	LKLIBRARY lib;
+	lib.name = "PIOLIB.A";
+	CHECK(loadLib(a.data(), a.size(), &lib.lib, &err));
+
+	std::vector<LKOBJECT> objs;
+	objs.push_back(obj);
+	std::vector<LKLIBRARY> libs;
+	libs.push_back(lib);
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	cfg.stamp = want.stamp;
+	HUFILE got;
+	bool ok = link(&objs, &libs, &cfg, &got, &err);
+	if (!ok) { printf("  %s\n", err.c_str()); }
+	CHECK(ok);
+	if (!ok) {
+		return;
+	}
+	CHECK_EQ(got.segments.size(), want.segments.size());
+	for (size_t i = 0; i < want.segments.size() && i < got.segments.size(); i++) {
+		const HUSEGMENT *x = &got.segments[i];
+		const HUSEGMENT *y = &want.segments[i];
+		CHECK(x->name == y->name);
+		CHECK_EQ(x->flags, y->flags);
+		CHECK_EQ(x->address, y->address);
+		CHECK_EQ(x->kind, y->kind);
+		CHECK_EQ(x->size, y->size);
+		CHECK(x->data == y->data);
+	}
+	CHECK_EQ(got.publics.size(), want.publics.size());
+	for (size_t i = 0; i < want.publics.size() && i < got.publics.size(); i++) {
+		CHECK(got.publics[i].name == want.publics[i].name);
+		CHECK_EQ(got.publics[i].value, want.publics[i].value);
+	}
+	printf("  LIST1.O + PIOLIB.A: LIST1.EX と一致（セグメントと公開シンボル。デバッグ情報は除く）\n");
+}
+
+int main(void)
+{
+	testBasic();
+	testLibrary();
+	testSpecial();
+	testErrors();
+	testBss();
+	testSamples();
+	printf("%d checks, %d failed\n", gCount, gFail);
+	return (gFail == 0 ? 0 : 1);
+}
