@@ -53,16 +53,16 @@ static bool ReadText(const std::string *path, std::string *text, void *user)
 }
 //--------------------------------------------------------------------------------------------------
 // DefaultOutput
-// Desc		: -o がないときの出力名（最初の入力の拡張子を .ex にする）
+// Desc		: -o がないときの出力名（最初の入力の拡張子を、形式の拡張子にする）
 //--------------------------------------------------------------------------------------------------
-static std::string DefaultOutput(const std::string &first)
+static std::string DefaultOutput(const std::string &first, const char *ext)
 {
 	size_t slash = first.find_last_of("/\\");
 	size_t dot = first.find_last_of('.');
 	if ((dot == std::string::npos) || ((slash != std::string::npos) && (dot < slash))) {
-		return (first + ".ex");
+		return (first + ext);
 	}
-	return (first.substr(0, dot) + ".ex");
+	return (first.substr(0, dot) + ext);
 }
 //--------------------------------------------------------------------------------------------------
 // printBanner
@@ -92,10 +92,10 @@ void printUsage(FILE *out, const char *prog)
 	fprintf(out, "\t-p segname,adr[,len]\tset segment start address\n");
 	fprintf(out, "\t-P[adr]\t\t\tset object start address (not supported)\n");
 	fprintf(out, "\t-m[file]\t\toutput mapfile (not supported)\n");
-	fprintf(out, "\t-M[file]\t\toutput motorola S format (not supported)\n");
-	fprintf(out, "\t-b[file]\t\toutput bx file (not supported)\n");
-	fprintf(out, "\t-B[file]\t\toutput bin file (not supported)\n");
-	fprintf(out, "\t-H[file]\t\toutput hex file (not supported)\n");
+	fprintf(out, "\t-M[file]\t\toutput motorola S format\n");
+	fprintf(out, "\t-b[file]\t\toutput bx file\n");
+	fprintf(out, "\t-B[file]\t\toutput bin file\n");
+	fprintf(out, "\t-H[file]\t\toutput hex file\n");
 	fprintf(out, "\t-y[file]\t\toutput sym file (not supported)\n");
 	fprintf(out, "\t-e[mode]\t\tmemory saving mode(1-3) (not supported)\n");
 	fprintf(out, "\t-r\t\t\tmake relocatable object (not supported)\n");
@@ -161,11 +161,15 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 		return (1);
 	}
 	std::vector<u8> bin;
-	if (!save(&ex, &bin, &err)) {
+	bool made = (cmd.format == LKFORMAT_EX) ? save(&ex, &bin, &err) : makeOutput(&ex, cmd.format, &bin, &err);
+	if (!made) {
 		fprintf(errOut, "huzlk: %s\n", err.c_str());
 		return (1);
 	}
-	std::string path = cmd.outputPath.empty() ? DefaultOutput(cmd.inputs[0]) : cmd.outputPath;
+	std::string path = cmd.formatPath;
+	if (path.empty()) {
+		path = cmd.outputPath.empty() ? DefaultOutput(cmd.inputs[0], formatExtension(cmd.format)) : cmd.outputPath;
+	}
 	FILE *fp = fopen(path.c_str(), "wb");
 	if ((fp == nullptr) || (fwrite(bin.data(), 1, bin.size(), fp) != bin.size())) {
 		if (fp != nullptr) {

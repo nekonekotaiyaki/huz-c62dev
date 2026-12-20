@@ -187,6 +187,8 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 	LKCOMMAND *cmd, std::string *err)
 {
 	cmd->outputPath.clear();
+	cmd->format = LKFORMAT_EX;
+	cmd->formatPath.clear();
 	cmd->inputs.clear();
 	initConfig(&cmd->config);
 	cmd->verbose = false;
@@ -270,6 +272,14 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			else if (sw == 'I') {
 				cmd->config.noOverlapCheck = true;
 			}
+			break;
+		case 'B':
+		case 'b':
+		case 'M':
+		case 'H':
+			// 出力形式（ファイル名は、スイッチにくっつける。なければ -o の名前）。最後の指定だけが有効 
+			cmd->format = (sw == 'B') ? LKFORMAT_BIN : ((sw == 'b') ? LKFORMAT_BX : ((sw == 'M') ? LKFORMAT_MOT : LKFORMAT_HEX));
+			cmd->formatPath = t->substr(2);
 			break;
 		default:
 			return (SetError(err, "unsupported switch: " + *t));

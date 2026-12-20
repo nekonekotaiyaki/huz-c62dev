@@ -3,6 +3,8 @@
 add_library(c62dev_lk STATIC
 	linker.h
 	linker.cpp
+	outfmt.h
+	outfmt.cpp
 )
 
 target_include_directories(c62dev_lk PUBLIC

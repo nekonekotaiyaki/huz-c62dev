@@ -123,6 +123,34 @@ static void testParse(void)
 	CHECK(!Parse("@ a.o", &cmd, &err, &files));
 }
 
+static void testFormat(void)
+{
+	std::map<std::string, std::string> files;
+	LKCOMMAND cmd;
+	std::string err;
+	CHECK(Parse("a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_EX);
+	CHECK(cmd.formatPath.empty());
+	CHECK(Parse("-B a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_BIN);
+	CHECK(cmd.formatPath.empty());
+	CHECK_EQ(cmd.inputs.size(), 1);					// -B の次の a.o は、ファイル名ではなく入力
+	CHECK(Parse("-Bx.bin -o y.ex a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_BIN);
+	CHECK(cmd.formatPath == "x.bin");
+	CHECK(cmd.outputPath == "y.ex");
+	CHECK(Parse("-bx.bx a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_BX);
+	CHECK(Parse("-Mx.mot a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_MOT);
+	CHECK(Parse("-H a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_HEX);
+	// 複数あれば、最後だけが有効（実機の fxlk と同じ） 
+	CHECK(Parse("-Bx.bin -Mx.mot -Hx.hex -bx.bx a.o", &cmd, &err, &files));
+	CHECK_EQ(cmd.format, LKFORMAT_BX);
+	CHECK(cmd.formatPath == "x.bx");
+}
+
 static void testErrors(void)
 {
 	std::map<std::string, std::string> files;
@@ -146,7 +174,7 @@ static void testErrors(void)
 	CHECK(!Parse("/ seg,1000 a.o", &cmd, &err, &files));		// 書式の取り違え
 	CHECK(!Parse("-S abc a.o", &cmd, &err, &files));
 	CHECK(!Parse("-vv a.o", &cmd, &err, &files));
-	const char *unsupported[] = { "-s x.ex", "-m", "-r", "-b", "-B", "-M", "-P", "-H", "-y", "-e1", "-z" };
+	const char *unsupported[] = { "-s x.ex", "-m", "-r", "-P", "-y", "-e1", "-z" };
 	for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
 		std::string line = std::string(unsupported[i]) + " a.o";
 		CHECK(!Parse(line.c_str(), &cmd, &err, &files));
@@ -158,6 +186,7 @@ int main(void)
 {
 	testHex();
 	testParse();
+	testFormat();
 	testErrors();
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail == 0 ? 0 : 1);
