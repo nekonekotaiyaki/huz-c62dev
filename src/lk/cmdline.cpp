@@ -101,17 +101,17 @@ static bool Expand(const std::vector<std::string> *args, LKReadTextFunc readText
 		if (a->empty() || ((*a)[0] != '@')) {
 			out->push_back(*a);
 			if (out->size() > CMD_TOKEN_MAX) {
-				return (SetError(err, "引数が多すぎる"));
+				return (SetError(err, "too many arguments"));
 			}
 			continue;
 		}
 		if (depth >= CMD_RESPONSE_DEPTH_MAX) {
-			return (SetError(err, "インダイレクトファイルの入れ子が深すぎる: " + *a));
+			return (SetError(err, "indirect file nested too deep: " + *a));
 		}
 		std::string path = a->substr(1);
 		std::string text;
 		if (path.empty() || (readText == nullptr) || !readText(&path, &text, user)) {
-			return (SetError(err, "インダイレクトファイルが読めない: " + path));
+			return (SetError(err, "indirect file not found: " + path));
 		}
 		std::vector<std::string> tokens;
 		std::string cur;
@@ -146,29 +146,29 @@ static bool ParsePlace(const std::string &text, bool format2, LKPLACE *out, std:
 {
 	size_t sep = text.find(format2 ? ':' : ',');
 	if ((sep == std::string::npos) || (sep == 0)) {
-		return (SetError(err, "セグメントの指定の形が違う: " + text));
+		return (SetError(err, "illegal segment specification: " + text));
 	}
 	out->segments = Split(text.substr(0, sep), '+');
 	for (size_t i = 0; i < out->segments.size(); i++) {
 		if (out->segments[i].empty()) {
-			return (SetError(err, "セグメント名が空: " + text));
+			return (SetError(err, "empty segment name: " + text));
 		}
 	}
 	std::vector<std::string> rest = Split(text.substr(sep + 1), ',');
 	out->maxSize = 0;
 	if (!parseHex(rest[0], &out->address)) {
-		return (SetError(err, "アドレスが16進数ではない: " + text));
+		return (SetError(err, "illegal address: " + text));
 	}
 	size_t sizeIndex = format2 ? 2 : 1;
 	if (format2 && (rest.size() >= 2) && !rest[1].empty()) {
-		return (SetError(err, "ROMアドレスは未対応: " + text));
+		return (SetError(err, "ROM address not supported: " + text));
 	}
 	if (rest.size() > sizeIndex + 1) {
-		return (SetError(err, "セグメントの指定の項目が多い: " + text));
+		return (SetError(err, "too many fields in segment specification: " + text));
 	}
 	if (rest.size() > sizeIndex) {
 		if (!parseHex(rest[sizeIndex], &out->maxSize)) {
-			return (SetError(err, "サイズが16進数ではない: " + text));
+			return (SetError(err, "illegal size: " + text));
 		}
 	}
 	return (true);
@@ -210,7 +210,7 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			std::string v;
 			if (isSlash) {
 				if (i + 1 >= tokens.size()) {
-					return (SetError(err, "/ の後ろに指定がない"));
+					return (SetError(err, "/ requires an argument"));
 				}
 				v = tokens[++i];
 			}
@@ -219,7 +219,7 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			}
 			else {
 				if (i + 1 >= tokens.size()) {
-					return (SetError(err, "-p の後ろに指定がない"));
+					return (SetError(err, "-p requires an argument"));
 				}
 				v = tokens[++i];
 			}
@@ -241,7 +241,7 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			}
 			else {
 				if (i + 1 >= tokens.size()) {
-					return (SetError(err, "-" + std::string(1, sw) + " の後ろに指定がない"));
+					return (SetError(err, "-" + std::string(1, sw) + " requires an argument"));
 				}
 				v = tokens[++i];
 			}
@@ -253,7 +253,7 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			}
 			else {
 				if (v.empty() || (v.find_first_not_of("0123456789") != std::string::npos)) {
-					return (SetError(err, "-S の数が読めない: " + v));
+					return (SetError(err, "illegal number for -S: " + v));
 				}
 			}
 			break;
@@ -262,7 +262,7 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 		case 'v':
 		case 'I':
 			if (t->size() != 2) {
-				return (SetError(err, "スイッチの形が違う: " + *t));
+				return (SetError(err, "illegal switch: " + *t));
 			}
 			if (sw == 'v') {
 				cmd->verbose = true;
@@ -272,11 +272,11 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			}
 			break;
 		default:
-			return (SetError(err, "未対応のスイッチ: " + *t));
+			return (SetError(err, "unsupported switch: " + *t));
 		}
 	}
 	if (files.empty()) {
-		return (SetError(err, "入力ファイルがない"));
+		return (SetError(err, "no input file"));
 	}
 	for (size_t i = 0; i < files.size(); i++) {
 		if (prefix.empty()) {

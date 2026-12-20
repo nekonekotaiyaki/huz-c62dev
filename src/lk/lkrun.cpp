@@ -7,6 +7,7 @@
 #include <time.h>
 #include "cmdline.h"
 #include "linker.h"
+#include "version.h"
 
 using namespace c62dev::hufile;
 
@@ -64,6 +65,43 @@ static std::string DefaultOutput(const std::string &first)
 	return (first.substr(0, dot) + ".ex");
 }
 //--------------------------------------------------------------------------------------------------
+// printBanner
+// Desc		: タイトル（バージョンと著作権）を出力する
+// Param	: 出力先
+//--------------------------------------------------------------------------------------------------
+void printBanner(FILE *out)
+{
+	fprintf(out, "HUZLK Version %d.%d %s\n", HUZLK_VERSION_MAJOR, HUZLK_VERSION_MINOR, HUZLK_COPYRIGHT);
+}
+//--------------------------------------------------------------------------------------------------
+// printUsage
+// Desc		: 使い方を出力する（並びと書式は fxlk の使い方表示に合わせる。未対応は行末に印を付ける）
+// Param	: 出力先
+//			: プログラム名
+//--------------------------------------------------------------------------------------------------
+void printUsage(FILE *out, const char *prog)
+{
+	fprintf(out, "Usage: %s [options] file [file...]\n", prog);
+	fprintf(out, "\t@file\t\t\tindirect file\n");
+	fprintf(out, "\t-S nn\t\t\tmaximum segment count (default 64)\n");
+	fprintf(out, "\t-s file\t\t\tlink symbol only (not supported)\n");
+	fprintf(out, "\t-o file\t\t\toutput file name\n");
+	fprintf(out, "\t-l path\t\t\tinput file path\n");
+	fprintf(out, "\t-n\t\t\tdebug status not output\n");
+	fprintf(out, "\t-v\t\t\tverbose mode\n");
+	fprintf(out, "\t-p segname,adr[,len]\tset segment start address\n");
+	fprintf(out, "\t-P[adr]\t\t\tset object start address (not supported)\n");
+	fprintf(out, "\t-m[file]\t\toutput mapfile (not supported)\n");
+	fprintf(out, "\t-M[file]\t\toutput motorola S format (not supported)\n");
+	fprintf(out, "\t-b[file]\t\toutput bx file (not supported)\n");
+	fprintf(out, "\t-B[file]\t\toutput bin file (not supported)\n");
+	fprintf(out, "\t-H[file]\t\toutput hex file (not supported)\n");
+	fprintf(out, "\t-y[file]\t\toutput sym file (not supported)\n");
+	fprintf(out, "\t-e[mode]\t\tmemory saving mode(1-3) (not supported)\n");
+	fprintf(out, "\t-r\t\t\tmake relocatable object (not supported)\n");
+	fprintf(out, "\t-I\t\t\tignore address overlap error\n");
+}
+//--------------------------------------------------------------------------------------------------
 // run
 // Desc		: 実行する
 // Param	: 引数
@@ -85,7 +123,7 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 	for (size_t i = 0; i < cmd.inputs.size(); i++) {
 		std::vector<u8> bin;
 		if (!ReadAll(&cmd.inputs[i], &bin)) {
-			fprintf(errOut, "huzlk: ファイルが読めない: %s\n", cmd.inputs[i].c_str());
+			fprintf(errOut, "huzlk: %s: file not found\n", cmd.inputs[i].c_str());
 			return (1);
 		}
 		if ((bin.size() >= 8) && (memcmp(bin.data(), "HuOBJ001", 8) == 0)) {
@@ -107,12 +145,12 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 			libs.push_back(l);
 		}
 		else {
-			fprintf(errOut, "huzlk: %s: オブジェクトファイル（.o）でもライブラリ（.A）でもない\n", cmd.inputs[i].c_str());
+			fprintf(errOut, "huzlk: %s: illegal object file\n", cmd.inputs[i].c_str());
 			return (1);
 		}
 	}
 	if (objs.empty()) {
-		fprintf(errOut, "huzlk: オブジェクトファイル（.o）がない\n");
+		fprintf(errOut, "huzlk: no object file\n");
 		return (1);
 	}
 
@@ -133,11 +171,11 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 		if (fp != nullptr) {
 			fclose(fp);
 		}
-		fprintf(errOut, "huzlk: 書き出せない: %s\n", path.c_str());
+		fprintf(errOut, "huzlk: file can't create (%s)\n", path.c_str());
 		return (1);
 	}
 	if (fclose(fp) != 0) {
-		fprintf(errOut, "huzlk: 書き出せない: %s\n", path.c_str());
+		fprintf(errOut, "huzlk: file can't create (%s)\n", path.c_str());
 		return (1);
 	}
 

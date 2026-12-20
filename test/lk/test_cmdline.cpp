@@ -150,7 +150,7 @@ static void testErrors(void)
 	for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
 		std::string line = std::string(unsupported[i]) + " a.o";
 		CHECK(!Parse(line.c_str(), &cmd, &err, &files));
-		CHECK(err.find("未対応") != std::string::npos);
+		CHECK(err.find("unsupported") != std::string::npos);
 	}
 }
 

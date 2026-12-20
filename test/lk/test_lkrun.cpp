@@ -179,10 +179,31 @@ int main(void)
 	CHECK(e.find("lib_fn") != std::string::npos);
 	rc = Run({ "-m", (dir / "main.o").string() }, &o, &e);
 	CHECK_EQ(rc, 1);
-	CHECK(e.find("未対応") != std::string::npos);
+	CHECK(e.find("unsupported") != std::string::npos);
 	fs::remove(dir / "main.ex");
 	rc = Run({ "-o", (dir / "no_such_dir" / "x.ex").string(), (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
 	CHECK_EQ(rc, 1);			// 書き出せない 
+	CHECK(e.find("can't create") != std::string::npos);
+	rc = Run({ (dir / "junk.bin").string() }, &o, &e);
+	CHECK(e.find("illegal object file") != std::string::npos);
+
+	// バナーと使い方 
+	{
+		FILE *f = tmpfile();
+		printBanner(f);
+		printUsage(f, "huzlk");
+		rewind(f);
+		char buf[4096];
+		size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+		buf[n] = 0;
+		fclose(f);
+		std::string t(buf);
+		CHECK(t.find("HUZLK Version 0.1 (C)2026 Huz Project\nUsage: huzlk [options] file [file...]\n") == 0);
+		CHECK(t.find("\t-p segname,adr[,len]\tset segment start address\n") != std::string::npos);
+		CHECK(t.find("-B[file]\t\toutput bin file (not supported)") != std::string::npos);
+		CHECK(t.find("-o file\t\t\toutput file name\n") != std::string::npos);
+		CHECK(t.find("HUDSON") == std::string::npos);
+	}
 
 	fs::remove_all(dir);
 	printf("%d checks, %d failed\n", gCount, gFail);
