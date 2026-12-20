@@ -3,6 +3,7 @@
 // Desc		: オブジェクトファイル（.o）と実行形式ファイル（.ex）の読み書き
 //--------------------------------------------------------------------------------------------------
 #include "hufile.h"
+#include <stdio.h>
 #include <string.h>
 
 namespace c62dev {
@@ -435,6 +436,136 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 			memcpy(p + dbgOffset + file->debugTable.size(), file->debugStrings.data(), file->debugStrings.size());
 		}
 	}
+	return (true);
+}
+
+//--------------------------------------------------------------------------------------------------
+// decodeRelocs
+// Desc		: コマンドデータを解釈する
+// Param	: コマンドデータ（空なら、記録なし）
+//			: 結果の格納先
+//			: エラーメッセージの格納先（nullptr でもよい）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::string *err)
+{
+	out->clear();
+	const u8 *p = cmd->data();
+	size_t size = cmd->size();
+	size_t i = 0;
+	u32 pos = 0;
+	if (size == 0) {
+		return (true);
+	}
+	for (;;) {
+		if (i + 2 > size) {
+			return (SetError(err, "コマンドデータが終端なしで終わっている"));
+		}
+		u32 delta = ((u32)p[i] << 8) | p[i + 1];
+		i += 2;
+		if (delta == 0) {
+			if (i != size) {
+				return (SetError(err, "コマンドデータの終端の後ろに、続きがある"));
+			}
+			return (true);
+		}
+		if (i + 3 > size) {
+			return (SetError(err, "コマンドデータの記録が途中で終わっている"));
+		}
+		HURELOC r;
+		pos += delta;
+		r.pos = pos;
+		r.flag = p[i];
+		r.kind = (u16)(((u32)p[i + 1] << 8) | p[i + 2]);
+		i += 3;
+		if (r.flag == HUREL_FLAG_REF) {
+			if (i + 3 > size) {
+				return (SetError(err, "コマンドデータの記録が途中で終わっている"));
+			}
+			r.seg = p[i];
+			r.value = ((u32)p[i + 1] << 8) | p[i + 2];
+			i += 3;
+		}
+		else if (r.flag == HUREL_FLAG_ABS) {
+			if (i + 5 > size) {
+				return (SetError(err, "コマンドデータの記録が途中で終わっている"));
+			}
+			if (p[i] != 0) {
+				return (SetError(err, "絶対アドレスの記録の先頭が 0 ではない"));
+			}
+			r.seg = 0;
+			r.value = GetBe32(p + i + 1);
+			i += 5;
+		}
+		else {
+			char buf[64];
+			snprintf(buf, sizeof(buf), "未対応の記録（フラグ 0x%02X）", r.flag);
+			return (SetError(err, buf));
+		}
+		switch (r.kind) {
+		case HUREL_KIND_WORD32:
+		case HUREL_KIND_DISP16:
+		case HUREL_KIND_LO16:
+		case HUREL_KIND_HI1:
+		case HUREL_KIND_JAL26:
+			break;
+		default: {
+			char buf[64];
+			snprintf(buf, sizeof(buf), "未対応の種類（0x%X）", r.kind);
+			return (SetError(err, buf));
+		}
+		}
+		out->push_back(r);
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// encodeRelocs
+// Desc		: コマンドデータにする
+// Param	: 記録（位置は、増えていく順）
+//			: 出力先（中身は消す）
+//			: エラーメッセージの格納先（nullptr でもよい）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool encodeRelocs(const std::vector<HURELOC> *relocs, std::vector<u8> *out, std::string *err)
+{
+	out->clear();
+	u32 pos = 0;
+	for (size_t n = 0; n < relocs->size(); n++) {
+		const HURELOC *r = &(*relocs)[n];
+		if (r->pos <= pos) {
+			return (SetError(err, "位置が増えていない"));
+		}
+		u32 delta = r->pos - pos;
+		if (delta > 0xFFFF) {
+			return (SetError(err, "位置の差が 0xFFFF を超えている"));
+		}
+		pos = r->pos;
+		out->push_back((u8)(delta >> 8));
+		out->push_back((u8)delta);
+		out->push_back(r->flag);
+		out->push_back((u8)(r->kind >> 8));
+		out->push_back((u8)r->kind);
+		if (r->flag == HUREL_FLAG_REF) {
+			if (r->value > 0xFFFF) {
+				return (SetError(err, "オフセットが 0xFFFF を超えている"));
+			}
+			out->push_back(r->seg);
+			out->push_back((u8)(r->value >> 8));
+			out->push_back((u8)r->value);
+		}
+		else if (r->flag == HUREL_FLAG_ABS) {
+			out->push_back(0);
+			out->push_back((u8)(r->value >> 24));
+			out->push_back((u8)(r->value >> 16));
+			out->push_back((u8)(r->value >> 8));
+			out->push_back((u8)r->value);
+		}
+		else {
+			return (SetError(err, "未対応のフラグ"));
+		}
+	}
+	out->push_back(0);
+	out->push_back(0);
 	return (true);
 }
 

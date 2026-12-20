@@ -247,6 +247,118 @@ static void testLoadErrors(void)
 	CHECK(load(good.data(), good.size(), &g, &err));
 }
 
+static std::vector<u8> Bytes(const char *hex)
+{
+	std::vector<u8> v;
+	unsigned x;
+	for (const char *p = hex; *p != 0; ) {
+		if (*p == ' ') { p++; continue; }
+		sscanf(p, "%2x", &x);
+		v.push_back((u8)x);
+		p += 2;
+	}
+	return (v);
+}
+
+static void testRelocs(void)
+{
+	// LIST1.O と同じ形（hi1、lo、jal）
+	std::vector<u8> cmd = Bytes("00 08 80 00 17 01 00 1a 00 04 80 00 10 01 00 1a 00 02 80 00 1b ff 00 01 00 00");
+	std::vector<HURELOC> r;
+	std::string err;
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK_EQ(r.size(), 3);
+	CHECK_EQ(r[0].pos, 8);
+	CHECK_EQ(r[0].kind, HUREL_KIND_HI1);
+	CHECK_EQ(r[0].seg, 1);
+	CHECK_EQ(r[0].value, 0x1A);
+	CHECK_EQ(r[1].pos, 12);
+	CHECK_EQ(r[1].kind, HUREL_KIND_LO16);
+	CHECK_EQ(r[2].pos, 14);
+	CHECK_EQ(r[2].kind, HUREL_KIND_JAL26);
+	CHECK_EQ(r[2].seg, HUREL_SEG_EXTERN);
+	CHECK_EQ(r[2].value, 1);
+	std::vector<u8> back;
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+
+	// 絶対アドレス（_STARTUP.O の jal）
+	cmd = Bytes("06 66 81 00 1b 00 ff f0 00 0c 00 00");
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK_EQ(r.size(), 1);
+	CHECK_EQ(r[0].pos, 0x666);
+	CHECK_EQ(r[0].flag, HUREL_FLAG_ABS);
+	CHECK_EQ(r[0].value, 0xFFF0000Cu);
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+
+	// 記録なし
+	cmd = Bytes("00 00");
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK(r.empty());
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+	cmd.clear();
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK(r.empty());
+
+	// 解釈できないもの
+	cmd = Bytes("00 02 84 00 00 00 00 00");		// フラグ 0x84
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 02 80 00 99 01 00 00 00 00");	// 種類
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 02 80 00 17 01 00");			// 途中まで
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 02 80 00 17 01 00 00");			// 終端なし
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 02");							// 終端なし（短い）
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 00 00 00");						// 終端の後ろに続き
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 02 81 00 1b 01 00 00 00 00 00");	// 絶対アドレスの先頭が 0 でない
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+
+	// 書き出しの入力エラー
+	HURELOC a = { 4, HUREL_FLAG_REF, HUREL_KIND_LO16, 1, 0 };
+	HURELOC b = { 4, HUREL_FLAG_REF, HUREL_KIND_LO16, 1, 0 };
+	std::vector<HURELOC> two;
+	two.push_back(a); two.push_back(b);
+	CHECK(!encodeRelocs(&two, &back, &err));		// 位置が増えていない
+	two.clear();
+	a.pos = 0x10000;
+	two.push_back(a);
+	CHECK(!encodeRelocs(&two, &back, &err));		// 差が大きい
+	two.clear();
+	a.pos = 4; a.value = 0x10000;
+	two.push_back(a);
+	CHECK(!encodeRelocs(&two, &back, &err));		// オフセットが大きい
+	two.clear();
+	a.value = 0; a.flag = 0x82;
+	two.push_back(a);
+	CHECK(!encodeRelocs(&two, &back, &err));		// フラグ
+}
+
+// 実物のコマンドデータが、解釈→書き出しで同じになるか（解釈できないものは数えるだけ）
+static void CheckRelocsOf(const HUFILE *f, int *okCount, int *skipCount)
+{
+	for (size_t i = 0; i < f->segments.size(); i++) {
+		const std::vector<u8> *cmd = &f->segments[i].cmd;
+		if (cmd->empty()) {
+			continue;
+		}
+		std::vector<HURELOC> r;
+		std::string err;
+		if (!decodeRelocs(cmd, &r, &err)) {
+			(*skipCount)++;
+			continue;
+		}
+		std::vector<u8> back;
+		CHECK(encodeRelocs(&r, &back, &err));
+		CHECK(back == *cmd);
+		(*okCount)++;
+	}
+}
+
 static void testSamples(void)
 {
 	const char *dir = getenv("C62DEV_SAMPLES");
@@ -281,6 +393,40 @@ static void testSamples(void)
 		if (!same) { printf("  %s: 書き出しが一致しない (%zu vs %zu)\n", names[i], out.size(), bin.size()); }
 		CHECK(same);
 		printf("  %s: 一致 (%zu バイト)\n", names[i], bin.size());
+		int relOk = 0, relSkip = 0;
+		CheckRelocsOf(&f, &relOk, &relSkip);
+		printf("    リロケーション: 一致 %d、未対応 %d\n", relOk, relSkip);
+	}
+
+	// ライブラリ（.A）: 中の HuOBJ を探して、1つずつ読む
+	const char *libs[] = { "PIOLIB.A", "VPSGLIB.A", "FILELIB.A", "LIBAGL.A", "LIBASL.A", "LIBFARL.A", "VLIB.A" };
+	for (size_t i = 0; i < sizeof(libs) / sizeof(libs[0]); i++) {
+		std::string path = std::string(dir) + "/" + libs[i];
+		FILE *fp = fopen(path.c_str(), "rb");
+		if (fp == nullptr) {
+			continue;
+		}
+		std::vector<u8> bin;
+		u8 buf[4096];
+		size_t n;
+		while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+			bin.insert(bin.end(), buf, buf + n);
+		}
+		fclose(fp);
+		int members = 0, ok = 0, skip = 0;
+		for (size_t off = 0; off + 9 <= bin.size(); off++) {
+			if (memcmp(&bin[off], "HuOBJ00", 7) != 0) {
+				continue;
+			}
+			HUFILE f;
+			std::string err;
+			if (!load(&bin[off], bin.size() - off, &f, &err)) {
+				continue;
+			}
+			members++;
+			CheckRelocsOf(&f, &ok, &skip);
+		}
+		printf("  %s: 部品 %d、リロケーション 一致 %d、未対応 %d\n", libs[i], members, ok, skip);
 	}
 }
 
@@ -289,6 +435,7 @@ int main(void)
 	testRoundTrip();
 	testSaveErrors();
 	testLoadErrors();
+	testRelocs();
 	testSamples();
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail == 0 ? 0 : 1);

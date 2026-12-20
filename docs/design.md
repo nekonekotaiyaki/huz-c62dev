@@ -20,3 +20,9 @@
 ## ROM の BIOS 入口（PIOLIB の読み取り結果）
 PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM を呼ぶ。r10 = 0x1B、r11 = 関数番号（pio_putstr は 11）、
 引数は ra0（r6）。ROM 側に、この入口が必要。
+
+## リロケーション（コマンドデータ）の解読結果
+形式と CAUTION は `hufile.h` に書いた。実物（SDK の .A 7本、_STARTUP.O ほか）の、コマンドデータの大半が解釈→書き出しで一致する。
+- 対応: フラグ 0x80（種類 0x03 word32、0x05 disp16、0x10 lo、0x17 hi1、0x1B jal）、フラグ 0x81（絶対アドレスの jal）
+- 未対応: VLIB.A の一部（フラグ 0x82、0x84、0x88、0x89 の、式の形に見える記録）。huzlk は、これを含む部品を、エラーにして止める
+- _STARTUP.O は、jal 0xFFF0000C（ROM）を2か所で呼ぶ。ROM の 0xFFF0000C にも、入口が要る（BIOS 表 0xFFF00008 の隣）
