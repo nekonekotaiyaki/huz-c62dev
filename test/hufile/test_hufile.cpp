@@ -71,7 +71,7 @@ static bool SameFile(const HUFILE *a, const HUFILE *b)
 		}
 	}
 	for (size_t i = 0; i < a->publics.size(); i++) {
-		if ((a->publics[i].name != b->publics[i].name) || (a->publics[i].value != b->publics[i].value)) {
+		if ((a->publics[i].name != b->publics[i].name) || (a->publics[i].value != b->publics[i].value) || (a->publics[i].attr != b->publics[i].attr)) {
 			return (false);
 		}
 	}
@@ -145,6 +145,47 @@ static void testRoundTrip(void)
 	CHECK(load(bin.data(), bin.size(), &g, &err));
 	CHECK(SameFile(&e, &g));
 	CHECK(g.kind == HUKIND_EXE);
+
+	// .ex の 0xA2 の形（6バイト）。0xA0（4バイト）と混ぜても、読み書きできる 
+	{
+		HUFILE w;
+		init(&w, HUKIND_EXE);
+		w.segments.push_back(cs);
+		HUSYMBOL wide;
+		wide.name = "sym_a";
+		wide.attr = HUSYM_ATTR_WIDE;
+		wide.value = 0xFFFFC000u;
+		w.publics.push_back(wide);
+		HUSYMBOL narrow = { "main", HUSYM_EXE_MAKE(0x8004) };
+		w.publics.push_back(narrow);
+		wide.name = "x";
+		wide.value = 0x01000000u;
+		w.publics.push_back(wide);
+		std::vector<u8> wb;
+		CHECK(save(&w, &wb, &err));
+		CHECK_EQ(wb[0x1B], 6 + 4 + 6);							// 表の大きさ（下位1バイト）
+		CHECK_EQ(wb[0x70 + 4], 0xA2);
+		CHECK_EQ(wb[0x70 + 5], 0x00);
+		CHECK_EQ(wb[0x70 + 6], 0xFF);
+		CHECK_EQ(wb[0x70 + 9], 0x00);
+		CHECK_EQ(wb[0x70 + 10], 0xA0);
+		CHECK_EQ(wb[0x70 + 14], 0xA2);
+		CHECK_EQ(wb[0x70 + 16], 0x01);
+		HUFILE wg;
+		CHECK(load(wb.data(), wb.size(), &wg, &err));
+		CHECK(SameFile(&w, &wg));
+		CHECK_EQ(wg.publics[0].value, 0xFFFFC000u);
+		CHECK(wg.publics[0].attr == HUSYM_ATTR_WIDE);
+		CHECK(wg.publics[1].attr == HUSYM_ATTR);
+		CHECK_EQ(wg.publics[2].value, 0x01000000u);
+		// 2バイト目が 0 でない、表の大きさが合わない 
+		std::vector<u8> bad = wb;
+		bad[0x70 + 5] = 0x01;
+		CHECK(!load(bad.data(), bad.size(), &wg, &err));
+		bad = wb;
+		bad[0x1B] = 15;										// 表の大きさを、1つ減らす（文字列の位置もずれる）
+		CHECK(!load(bad.data(), bad.size(), &wg, &err));
+	}
 
 	// 空（セグメントも、シンボルもない） 
 	HUFILE z;

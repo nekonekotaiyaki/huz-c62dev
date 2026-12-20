@@ -395,7 +395,7 @@ static bool SpecialSymbol(const WORK *w, const std::string &name, u32 *value, in
 	const GROUP *g = &w->groups[it->second];
 	u32 v = g->base;
 	if (name[1] == 'E') {
-		v += g->size - 1;
+		v += g->size;			// 最後のバイトの次（実物の fxlk のマップで確認）
 	}
 	if (g->offset) {
 		v += LK_GP_OFFSET;
@@ -648,16 +648,35 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 		seg.data = w.groups[g].data;
 		out->segments.push_back(seg);
 	}
+	// 公開シンボルの形: セグメントの終わりが 24bit を超えるときは、全件を 0xA2 の形（32bit）にする
+	bool wide = false;
+	for (size_t g = 0; g < w.groups.size(); g++) {
+		if ((w.groups[g].size != 0) && ((u64)w.groups[g].base + w.groups[g].size - 1 > 0x00FFFFFFu)) {
+			wide = true;
+		}
+	}
 	for (size_t i = 0; i < w.objs.size(); i++) {
 		for (size_t k = 0; k < w.objs[i].file.publics.size(); k++) {
 			const std::string *n = &w.objs[i].file.publics[k].name;
 			u32 addr = SymbolAddress(&w, &w.symbols[*n]);
 			if (addr > 0x00FFFFFFu) {
-				return (SetError(err, "symbol " + *n + " address exceeds 24 bit: " + Hex(addr)));
+				wide = true;
 			}
+		}
+	}
+	for (size_t i = 0; i < w.objs.size(); i++) {
+		for (size_t k = 0; k < w.objs[i].file.publics.size(); k++) {
+			const std::string *n = &w.objs[i].file.publics[k].name;
+			u32 addr = SymbolAddress(&w, &w.symbols[*n]);
 			HUSYMBOL s;
 			s.name = *n;
-			s.value = HUSYM_EXE_MAKE(addr);
+			if (wide) {
+				s.attr = HUSYM_ATTR_WIDE;
+				s.value = addr;
+			}
+			else {
+				s.value = HUSYM_EXE_MAKE(addr);
+			}
 			out->publics.push_back(s);
 		}
 	}

@@ -73,7 +73,7 @@ static u32 PubAddr(const HUFILE *f, const char *name)
 {
 	for (size_t i = 0; i < f->publics.size(); i++) {
 		if (f->publics[i].name == name) {
-			return (HUSYM_EXE_ADDR(f->publics[i].value));
+			return ((f->publics[i].attr == HUSYM_ATTR_WIDE) ? f->publics[i].value : HUSYM_EXE_ADDR(f->publics[i].value));
 		}
 	}
 	return (0xFFFFFFFFu);
@@ -194,6 +194,49 @@ static void testBasic(void)
 	CHECK_EQ(PubAddr(&out, "func"), 0x100014);
 }
 
+// 公開シンボルの形（0xA0 と 0xA2）と、_E 
+static void testWide(void)
+{
+	// cseg 24バイトだけの .o（公開 sym_a = 0、main = 4） 
+	HUFILE o;
+	init(&o, HUKIND_OBJ);
+	HUSEGMENT *cs = AddSeg(&o, "cseg", 1, 1, 24);
+	(void)cs;
+	AddPub(&o, "sym_a", 1, 0);
+	AddPub(&o, "main", 1, 4);
+	struct CASE {
+		u32		address;
+		bool	wide;
+	};
+	// 実物の fxlk の結果: 0x8000 は 0xA0、0x00FFFFFE、0x00FFFFF0、0x01000000、0xFFFFC000 は 0xA2。
+	// 最後のバイトがちょうど 0x00FFFFFF（0x00FFFFE8 + 24 - 1）のときは、未確認で 0xA0 
+	CASE cases[] = { { 0x8000, false }, { 0x00FFFFFE, true }, { 0x00FFFFF0, true }, { 0x01000000, true }, { 0xFFFFC000u, true }, { 0x00FFFFE8, false } };
+	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
+		std::vector<LKOBJECT> objs;
+		objs.push_back(Obj("t.o", o));
+		std::vector<LKLIBRARY> libs;
+		LKCONFIG cfg;
+		initConfig(&cfg);
+		cfg.base = cases[i].address;
+		HUFILE out;
+		std::string err;
+		CHECK(link(&objs, &libs, &cfg, &out, &err));
+		CHECK_EQ(out.publics.size(), 2);
+		for (size_t k = 0; k < out.publics.size(); k++) {
+			CHECK_EQ(out.publics[k].attr == HUSYM_ATTR_WIDE, cases[i].wide);
+		}
+		CHECK_EQ(PubAddr(&out, "sym_a"), cases[i].address);
+		CHECK_EQ(PubAddr(&out, "main"), cases[i].address + 4);
+		// 書き出して読み直しても同じ 
+		std::vector<u8> bin;
+		HUFILE back;
+		CHECK(save(&out, &bin, &err));
+		CHECK(load(bin.data(), bin.size(), &back, &err));
+		CHECK_EQ(PubAddr(&back, "main"), cases[i].address + 4);
+		CHECK_EQ(bin.size(), 0x40 + 0x30 + 24 + (cases[i].wide ? 12 : 8) + 11 + 0);
+	}
+}
+
 static void testLibrary(void)
 {
 	// A（main）が lib_x を呼び、lib の中の x.o が lib_y を呼ぶ。y.o は x.o の後ろに取り込まれる。
@@ -307,7 +350,7 @@ static void testSpecial(void)
 	if (!err.empty()) { printf("  %s\n", err.c_str()); }
 	const HUSEGMENT *s = FindSeg(&out, "cseg");
 	CHECK_EQ(Hw(s, 2), 0x8000);			// _Sgdseg = 0x100000 + 0x8000 の下位16ビット
-	CHECK_EQ(Hw(s, 6), 0x800F);			// _Ecseg = 0x8000 + 16 - 1
+	CHECK_EQ(Hw(s, 6), 0x8010);			// _Ecseg = 0x8000 + 16（最後のバイトの次。実物の fxlk のマップと同じ）
 	CHECK_EQ(Hw(s, 10), 0x8008);		// 8 - 0x8000 の下位16ビット
 	CHECK_EQ(PubAddr(&out, "data2"), 0x100008);
 
@@ -791,6 +834,7 @@ static void testFxccSamples(void)
 int main(void)
 {
 	testBasic();
+	testWide();
 	testLibrary();
 	testSpecial();
 	testClasses();
