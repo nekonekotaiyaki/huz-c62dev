@@ -1,0 +1,442 @@
+//--------------------------------------------------------------------------------------------------
+// File		: hufile.cpp
+// Desc		: オブジェクトファイル（.o）と実行形式ファイル（.ex）の読み書き
+//--------------------------------------------------------------------------------------------------
+#include "hufile.h"
+#include <string.h>
+
+namespace c62dev {
+namespace hufile {
+
+// ヘッダの位置
+#define	HDR_MAGIC			(0x00)
+#define	HDR_STAMP			(0x09)
+#define	HDR_SEG_COUNT		(0x0C)
+#define	HDR_PUB_COUNT		(0x10)
+#define	HDR_PUB_OFFSET		(0x14)
+#define	HDR_PUB_SIZE		(0x18)
+#define	HDR_PUB_STR_SIZE	(0x1C)
+#define	HDR_EXT_COUNT		(0x20)
+#define	HDR_EXT_OFFSET		(0x24)
+#define	HDR_EXT_STR_SIZE	(0x28)
+#define	HDR_RESERVED		(0x2C)
+#define	HDR_DBG_COUNT		(0x30)
+#define	HDR_DBG_OFFSET		(0x34)
+#define	HDR_DBG_SIZE		(0x38)
+#define	HDR_DBG_STR_SIZE	(0x3C)
+
+// セグメントヘッダの位置
+#define	SEG_NAME			(0x00)
+#define	SEG_DATA_OFFSET		(0x10)
+#define	SEG_SIZE			(0x14)
+#define	SEG_CMD_OFFSET		(0x18)
+#define	SEG_CMD_SIZE		(0x1C)
+#define	SEG_FLAGS			(0x20)
+#define	SEG_ADDRESS			(0x24)
+#define	SEG_KIND			(0x28)
+#define	SEG_EXTRA			(0x2C)
+
+//--------------------------------------------------------------------------------------------------
+// GetBe32
+// Desc		: ビッグエンディアンの32ビットを読む
+// Param	: 先頭
+// Return	: 値
+//--------------------------------------------------------------------------------------------------
+static u32 GetBe32(const u8 *p)
+{
+	return (((u32)p[0] << 24) | ((u32)p[1] << 16) | ((u32)p[2] << 8) | (u32)p[3]);
+}
+//--------------------------------------------------------------------------------------------------
+// PutBe32
+// Desc		: ビッグエンディアンの32ビットを書く
+// Param	: 先頭
+//			: 値
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void PutBe32(u8 *p, u32 value)
+{
+	p[0] = (u8)(value >> 24);
+	p[1] = (u8)(value >> 16);
+	p[2] = (u8)(value >> 8);
+	p[3] = (u8)value;
+}
+//--------------------------------------------------------------------------------------------------
+// SetError
+// Desc		: エラーメッセージを入れる（err が nullptr なら何もしない）
+// Param	: 格納先
+//			: メッセージ
+// Return	: false（呼び出し側が、そのまま return するため）
+//--------------------------------------------------------------------------------------------------
+static bool SetError(std::string *err, const std::string &msg)
+{
+	if (err != nullptr) {
+		*err = msg;
+	}
+	return (false);
+}
+//--------------------------------------------------------------------------------------------------
+// InRange
+// Desc		: [offset, offset+size) がファイルの中に収まっているか
+// Param	: ファイルの大きさ
+//			: 位置（足し算であふれないように、64ビット）
+//			: 大きさ
+// Return	: 収まっていれば true
+//--------------------------------------------------------------------------------------------------
+static bool InRange(size_t fileSize, u64 offset, u64 size)
+{
+	return ((offset + size) <= (u64)fileSize);
+}
+//--------------------------------------------------------------------------------------------------
+// SplitStrings
+// Desc		: NUL 区切りの文字列の並びを、個数ぶんの名前に分ける。ちょうど使い切る必要がある
+// Param	: 先頭
+//			: 大きさ
+//			: 個数
+//			: 結果の格納先
+// Return	: 分けられたら true
+//--------------------------------------------------------------------------------------------------
+static bool SplitStrings(const u8 *p, u32 size, u32 count, std::vector<std::string> *out)
+{
+	out->clear();
+	u32 pos = 0;
+	for (u32 i = 0; i < count; i++) {
+		u32 end = pos;
+		while ((end < size) && (p[end] != 0)) {
+			end++;
+		}
+		if (end >= size) {
+			return (false);		// NUL がない 
+		}
+		out->push_back(std::string((const char *)(p + pos), end - pos));
+		pos = end + 1;
+	}
+	return (pos == size);
+}
+//--------------------------------------------------------------------------------------------------
+// init
+// Desc		: 空の HUFILE にする
+// Param	: 格納先
+//			: 種類
+//			: バージョン（"0010"、"0011"）
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void init(HUFILE *file, HuKind kind, const char *version)
+{
+	file->kind = kind;
+	file->version = version;
+	file->stamp[0] = 0;
+	file->stamp[1] = 0;
+	file->stamp[2] = 0;
+	file->reserved = 0;
+	file->segments.clear();
+	file->publics.clear();
+	file->externs.clear();
+	file->debugCount = 0;
+	file->debugTable.clear();
+	file->debugStrings.clear();
+}
+//--------------------------------------------------------------------------------------------------
+// load
+// Desc		: 読み込む
+// Param	: ファイルの内容
+//			: 大きさ
+//			: 格納先
+//			: エラーメッセージの格納先（nullptr でもよい）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
+{
+	if (size < HUFILE_HEADER_SIZE) {
+		return (SetError(err, "ファイルが小さすぎる（ヘッダがない）"));
+	}
+
+	// 識別子 
+	HuKind kind;
+	if (memcmp(data, "HuOBJ", 5) == 0) {
+		kind = HUKIND_OBJ;
+	}
+	else if (memcmp(data, "HuEXE", 5) == 0) {
+		kind = HUKIND_EXE;
+	}
+	else {
+		return (SetError(err, "識別子が HuOBJ、HuEXE ではない"));
+	}
+	for (u32 i = 5; i < 9; i++) {
+		if ((data[i] < '0') || (data[i] > '9')) {
+			return (SetError(err, "識別子のバージョンが数字ではない"));
+		}
+	}
+
+	init(file, kind, "");
+	file->version.assign((const char *)(data + 5), 4);
+	file->stamp[0] = data[HDR_STAMP];
+	file->stamp[1] = data[HDR_STAMP + 1];
+	file->stamp[2] = data[HDR_STAMP + 2];
+	file->reserved = GetBe32(data + HDR_RESERVED);
+
+	u32 segCount = GetBe32(data + HDR_SEG_COUNT);
+	u32 pubCount = GetBe32(data + HDR_PUB_COUNT);
+	u32 pubOffset = GetBe32(data + HDR_PUB_OFFSET);
+	u32 pubSize = GetBe32(data + HDR_PUB_SIZE);
+	u32 pubStrSize = GetBe32(data + HDR_PUB_STR_SIZE);
+	u32 extCount = GetBe32(data + HDR_EXT_COUNT);
+	u32 extOffset = GetBe32(data + HDR_EXT_OFFSET);
+	u32 extStrSize = GetBe32(data + HDR_EXT_STR_SIZE);
+	u32 dbgCount = GetBe32(data + HDR_DBG_COUNT);
+	u32 dbgOffset = GetBe32(data + HDR_DBG_OFFSET);
+	u32 dbgSize = GetBe32(data + HDR_DBG_SIZE);
+	u32 dbgStrSize = GetBe32(data + HDR_DBG_STR_SIZE);
+
+	// セグメント 
+	if (segCount > HUFILE_SEGMENT_MAX) {
+		return (SetError(err, "セグメント数が多すぎる"));
+	}
+	if (!InRange(size, HUFILE_HEADER_SIZE, (u64)segCount * HUFILE_SEGHEAD_SIZE)) {
+		return (SetError(err, "セグメントヘッダがファイルの外にある"));
+	}
+	for (u32 i = 0; i < segCount; i++) {
+		const u8 *h = data + HUFILE_HEADER_SIZE + i * HUFILE_SEGHEAD_SIZE;
+		HUSEGMENT seg;
+
+		u32 n = 0;
+		while ((n < HUFILE_SEGNAME_SIZE) && (h[SEG_NAME + n] != 0)) {
+			n++;
+		}
+		seg.name.assign((const char *)(h + SEG_NAME), n);
+
+		u32 dataOffset = GetBe32(h + SEG_DATA_OFFSET);
+		seg.size = GetBe32(h + SEG_SIZE);
+		u32 cmdOffset = GetBe32(h + SEG_CMD_OFFSET);
+		u32 cmdSize = GetBe32(h + SEG_CMD_SIZE);
+		seg.flags = GetBe32(h + SEG_FLAGS);
+		seg.address = GetBe32(h + SEG_ADDRESS);
+		seg.kind = GetBe32(h + SEG_KIND);
+		seg.extra = GetBe32(h + SEG_EXTRA);
+
+		if (!(seg.flags & HUSEG_FLAG_BSS)) {
+			if (!InRange(size, dataOffset, seg.size)) {
+				return (SetError(err, "セグメント " + seg.name + " の生データがファイルの外にある"));
+			}
+			seg.data.assign(data + dataOffset, data + dataOffset + seg.size);
+		}
+		if (cmdSize != 0) {
+			if (!InRange(size, cmdOffset, cmdSize)) {
+				return (SetError(err, "セグメント " + seg.name + " のコマンドデータがファイルの外にある"));
+			}
+			seg.cmd.assign(data + cmdOffset, data + cmdOffset + cmdSize);
+		}
+		file->segments.push_back(seg);
+	}
+
+	// 公開シンボル 
+	if (pubCount > size) {
+		return (SetError(err, "公開シンボル数が多すぎる"));
+	}
+	if (pubSize != pubCount * 4) {
+		return (SetError(err, "公開シンボル表の大きさが、個数×4 と合わない"));
+	}
+	if (!InRange(size, pubOffset, pubSize) || !InRange(size, (u64)pubOffset + pubSize, pubStrSize)) {
+		return (SetError(err, "公開シンボルがファイルの外にある"));
+	}
+	{
+		std::vector<std::string> names;
+		if (!SplitStrings(data + pubOffset + pubSize, pubStrSize, pubCount, &names)) {
+			return (SetError(err, "公開シンボルの文字列が、個数と大きさに合わない"));
+		}
+		for (u32 i = 0; i < pubCount; i++) {
+			HUSYMBOL sym;
+			sym.name = names[i];
+			sym.value = GetBe32(data + pubOffset + i * 4);
+			file->publics.push_back(sym);
+		}
+	}
+
+	// 外部シンボル 
+	if (extCount > size) {
+		return (SetError(err, "外部シンボル数が多すぎる"));
+	}
+	if ((extCount == 0) && (extStrSize != 0)) {
+		return (SetError(err, "外部シンボルの個数が0なのに、文字列がある"));
+	}
+	if ((extStrSize != 0) && !InRange(size, extOffset, extStrSize)) {
+		return (SetError(err, "外部シンボルの文字列がファイルの外にある"));
+	}
+	if (extCount != 0) {
+		if (!SplitStrings(data + extOffset, extStrSize, extCount, &file->externs)) {
+			return (SetError(err, "外部シンボルの文字列が、個数と大きさに合わない"));
+		}
+	}
+
+	// デバッグ情報（中身は見ない） 
+	file->debugCount = dbgCount;
+	if ((dbgSize != 0) || (dbgStrSize != 0)) {
+		if (!InRange(size, dbgOffset, dbgSize) || !InRange(size, (u64)dbgOffset + dbgSize, dbgStrSize)) {
+			return (SetError(err, "デバッグ情報がファイルの外にある"));
+		}
+		file->debugTable.assign(data + dbgOffset, data + dbgOffset + dbgSize);
+		file->debugStrings.assign(data + dbgOffset + dbgSize, data + dbgOffset + dbgSize + dbgStrSize);
+	}
+	else if (dbgCount != 0) {
+		return (SetError(err, "デバッグ情報の個数があるのに、大きさが0"));
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// save
+// Desc		: 書き出す。配置は、実物と同じ並び（hufile.h）
+// Param	: 書き出す内容
+//			: 出力先（中身は消す）
+//			: エラーメッセージの格納先（nullptr でもよい）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
+{
+	out->clear();
+	if (file->version.size() != 4) {
+		return (SetError(err, "バージョンは4桁の数字"));
+	}
+	for (u32 i = 0; i < 4; i++) {
+		if ((file->version[i] < '0') || (file->version[i] > '9')) {
+			return (SetError(err, "バージョンは4桁の数字"));
+		}
+	}
+	if (file->segments.size() > HUFILE_SEGMENT_MAX) {
+		return (SetError(err, "セグメント数が多すぎる"));
+	}
+	bool isExe = (file->kind == HUKIND_EXE);
+
+	// 入力の確認 
+	for (size_t i = 0; i < file->segments.size(); i++) {
+		const HUSEGMENT *seg = &file->segments[i];
+		if (seg->name.size() > HUFILE_SEGNAME_SIZE) {
+			return (SetError(err, "セグメント名が16文字を超えている: " + seg->name));
+		}
+		if (seg->name.find('\0') != std::string::npos) {
+			return (SetError(err, "セグメント名に NUL がある"));
+		}
+		if (seg->flags & HUSEG_FLAG_BSS) {
+			if (!seg->data.empty()) {
+				return (SetError(err, "bss セグメントに生データがある: " + seg->name));
+			}
+		}
+		else if (seg->data.size() != seg->size) {
+			return (SetError(err, "セグメントの大きさと生データの大きさが違う: " + seg->name));
+		}
+		if (isExe && !seg->cmd.empty()) {
+			return (SetError(err, ".ex にコマンドデータは置けない: " + seg->name));
+		}
+	}
+	u32 pubStrSize = 0;
+	for (size_t i = 0; i < file->publics.size(); i++) {
+		if (file->publics[i].name.find('\0') != std::string::npos) {
+			return (SetError(err, "公開シンボル名に NUL がある"));
+		}
+		pubStrSize += (u32)file->publics[i].name.size() + 1;
+	}
+	u32 extStrSize = 0;
+	for (size_t i = 0; i < file->externs.size(); i++) {
+		if (file->externs[i].find('\0') != std::string::npos) {
+			return (SetError(err, "外部シンボル名に NUL がある"));
+		}
+		extStrSize += (u32)file->externs[i].size() + 1;
+	}
+	if ((file->debugCount == 0) && (!file->debugTable.empty() || !file->debugStrings.empty())) {
+		return (SetError(err, "デバッグ情報の個数が0なのに、中身がある"));
+	}
+
+	// 配置を決める 
+	u32 segCount = (u32)file->segments.size();
+	u32 pos = HUFILE_HEADER_SIZE + segCount * HUFILE_SEGHEAD_SIZE;
+	std::vector<u32> dataOffset(segCount);
+	std::vector<u32> cmdOffset(segCount);
+	for (u32 i = 0; i < segCount; i++) {
+		dataOffset[i] = pos;
+		pos += (u32)file->segments[i].data.size();
+	}
+	for (u32 i = 0; i < segCount; i++) {
+		cmdOffset[i] = pos;
+		pos += (u32)file->segments[i].cmd.size();
+	}
+	u32 pubOffset = pos;
+	u32 pubSize = (u32)file->publics.size() * 4;
+	pos += pubSize + pubStrSize;
+	u32 extOffset = 0;
+	if (!file->externs.empty()) {
+		extOffset = pos;
+		pos += extStrSize;
+	}
+	u32 dbgOffset = 0;
+	bool hasDbg = (file->debugCount != 0) || !file->debugTable.empty() || !file->debugStrings.empty();
+	if (hasDbg) {
+		dbgOffset = pos;
+		pos += (u32)(file->debugTable.size() + file->debugStrings.size());
+	}
+
+	// 書き出す 
+	out->assign(pos, 0);
+	u8 *p = out->data();
+	memcpy(p + HDR_MAGIC, isExe ? "HuEXE" : "HuOBJ", 5);
+	memcpy(p + 5, file->version.c_str(), 4);
+	p[HDR_STAMP] = file->stamp[0];
+	p[HDR_STAMP + 1] = file->stamp[1];
+	p[HDR_STAMP + 2] = file->stamp[2];
+	PutBe32(p + HDR_SEG_COUNT, segCount);
+	PutBe32(p + HDR_PUB_COUNT, (u32)file->publics.size());
+	PutBe32(p + HDR_PUB_OFFSET, pubOffset);
+	PutBe32(p + HDR_PUB_SIZE, pubSize);
+	PutBe32(p + HDR_PUB_STR_SIZE, pubStrSize);
+	PutBe32(p + HDR_EXT_COUNT, (u32)file->externs.size());
+	PutBe32(p + HDR_EXT_OFFSET, extOffset);
+	PutBe32(p + HDR_EXT_STR_SIZE, extStrSize);
+	PutBe32(p + HDR_RESERVED, file->reserved);
+	PutBe32(p + HDR_DBG_COUNT, file->debugCount);
+	PutBe32(p + HDR_DBG_OFFSET, dbgOffset);
+	PutBe32(p + HDR_DBG_SIZE, (u32)file->debugTable.size());
+	PutBe32(p + HDR_DBG_STR_SIZE, (u32)file->debugStrings.size());
+
+	for (u32 i = 0; i < segCount; i++) {
+		const HUSEGMENT *seg = &file->segments[i];
+		u8 *h = p + HUFILE_HEADER_SIZE + i * HUFILE_SEGHEAD_SIZE;
+		memcpy(h + SEG_NAME, seg->name.data(), seg->name.size());
+		PutBe32(h + SEG_DATA_OFFSET, dataOffset[i]);
+		PutBe32(h + SEG_SIZE, seg->size);
+		PutBe32(h + SEG_CMD_OFFSET, isExe ? 0 : cmdOffset[i]);
+		PutBe32(h + SEG_CMD_SIZE, (u32)seg->cmd.size());
+		PutBe32(h + SEG_FLAGS, seg->flags);
+		PutBe32(h + SEG_ADDRESS, seg->address);
+		PutBe32(h + SEG_KIND, seg->kind);
+		PutBe32(h + SEG_EXTRA, seg->extra);
+		if (!seg->data.empty()) {
+			memcpy(p + dataOffset[i], seg->data.data(), seg->data.size());
+		}
+		if (!seg->cmd.empty()) {
+			memcpy(p + cmdOffset[i], seg->cmd.data(), seg->cmd.size());
+		}
+	}
+
+	u32 strPos = pubOffset + pubSize;
+	for (size_t i = 0; i < file->publics.size(); i++) {
+		PutBe32(p + pubOffset + i * 4, file->publics[i].value);
+		const std::string *name = &file->publics[i].name;
+		memcpy(p + strPos, name->c_str(), name->size() + 1);
+		strPos += (u32)name->size() + 1;
+	}
+	strPos = extOffset;
+	for (size_t i = 0; i < file->externs.size(); i++) {
+		const std::string *name = &file->externs[i];
+		memcpy(p + strPos, name->c_str(), name->size() + 1);
+		strPos += (u32)name->size() + 1;
+	}
+	if (hasDbg) {
+		if (!file->debugTable.empty()) {
+			memcpy(p + dbgOffset, file->debugTable.data(), file->debugTable.size());
+		}
+		if (!file->debugStrings.empty()) {
+			memcpy(p + dbgOffset + file->debugTable.size(), file->debugStrings.data(), file->debugStrings.size());
+		}
+	}
+	return (true);
+}
+
+}	// hufile
+}	// c62dev

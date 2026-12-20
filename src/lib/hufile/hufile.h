@@ -1,0 +1,134 @@
+//--------------------------------------------------------------------------------------------------
+// File		: hufile.h
+// Desc		: PC-FXGA の SDK（fxas、fxlk）が使う、オブジェクトファイル（.o、HuOBJ）と実行形式ファイル
+//			: （.ex、HuEXE）の読み書き。2つは同じ構造（ヘッダ、セグメントヘッダ、生データ、コマンドデータ、
+//			: 公開シンボル表、文字列、デバッグ情報）で、識別子と、値の意味が違うだけ。
+//			: 値はすべてビッグエンディアン。
+//
+// 出典: FXLK.TXT の「.ex ファイルの構造」（概要だけ）、fxld（PC側ローダ）の .ex の読み方、
+//       実物の .o、.ex（LIST1.O、LIST1.EX、_STARTUP.O、_STACK.O、PIOLIB.A の中身）を読んだ結果
+//
+// 【ファイルの配置】（読み取った実物はすべて、この並びだった。書き出しも、この並びにする）
+//   0x00  ヘッダ（0x40バイト）
+//   0x40  セグメントヘッダ（0x30バイト × セグメント数）
+//   ...   セグメントの生データ（bss は持たない）。セグメントの順
+//   ...   コマンドデータ（リロケーション。.o だけ）。セグメントの順
+//   ...   公開シンボル表（4バイト × 個数）、公開シンボルの文字列（NUL 区切り）
+//   ...   外部シンボルの文字列（NUL 区切り）
+//   ...   デバッグ情報の表、デバッグ情報の文字列
+//
+// 【ヘッダ】
+//   +0x00 識別子 9バイト。"Hu" + "OBJ" か "EXE" + "00" + バージョン2桁（"0010"、"0011" を見た）
+//   +0x09 3バイト。ファイルごとに値が違う（日時か ID のようなもの）。意味は不明。そのまま保つ
+//   +0x0C セグメント数
+//   +0x10 公開シンボル数
+//   +0x14 公開シンボル表の位置、+0x18 その大きさ（4×個数）、+0x1C 公開シンボルの文字列の大きさ
+//   +0x20 外部シンボル数、+0x24 外部シンボルの文字列の位置、+0x28 その大きさ。個数が0なら位置も0
+//   +0x2C 0（予約と思われる）
+//   +0x30 デバッグ情報の個数、+0x34 表の位置、+0x38 表の大きさ、+0x3C 文字列の大きさ（表のすぐ後ろ）
+//         デバッグ情報がなければ、すべて0
+//
+// 【セグメントヘッダ】
+//   +0x00 名前 16バイト（NUL で埋める）、+0x10 生データの位置、+0x14 大きさ、
+//   +0x18 コマンドデータの位置、+0x1C その大きさ、+0x20 フラグ、+0x24 アドレス、
+//   +0x28 種類（先頭の1バイトが、セグメントの番号。.o の cseg=1、gdseg=5、ユーザー定義=7 を見た）、
+//   +0x2C 0
+//   フラグの bit2 は bss（生データなし。ローダは 0 で埋める）。.ex では 0x1000 が足される
+//
+// 【公開シンボル表の値】（4バイト）
+//   .o: 0xA0、セグメント番号（1バイト）、セグメント内のオフセット（2バイト）
+//   .ex: 0xA0、アドレス（3バイト）
+//   外部シンボルを参照するときの番号は 1 から（コマンドデータの中）
+//
+// 【資料にない、または推測で決めた点（CAUTION の一覧）】
+//   - 識別子のバージョンは、0010 と 0011 を見た。違いは分からない。どちらも同じ構造として読む
+//   - +0x09 の3バイトは、読んだ値をそのまま書き戻す。新しく作るときは0
+//   - セグメントの種類の +0x29〜+0x2B、ヘッダの +0x2C は、0 以外を見ていない。値をそのまま保つ
+//   - .ex の bss セグメントの生データの位置は、見ていない（.o は、その時点の位置だった）。書き出しは .o と同じにする
+//   - .ex の、セグメントのコマンドデータの位置と大きさは、すべて 0 だった。書き出しも 0
+//   - コマンドデータ（リロケーション）の中身は、ここでは解釈しない（生のバイトで持つ）
+//   - デバッグ情報の中身も、ここでは解釈しない
+//   - 公開シンボル数が0のときの、表の位置は、見ていない（書き出しは、その時点の位置）
+//--------------------------------------------------------------------------------------------------
+#ifndef	__C62DEV_HUFILE_H__
+#define	__C62DEV_HUFILE_H__
+
+#include <string>
+#include <vector>
+#include "common/types.h"
+
+namespace c62dev {
+namespace hufile {
+
+#define	HUFILE_HEADER_SIZE		(0x40)
+#define	HUFILE_SEGHEAD_SIZE		(0x30)
+#define	HUFILE_SEGNAME_SIZE		(16)
+#define	HUFILE_SEGMENT_MAX		(4096)		// 読むときの上限（fxlk の既定は64）
+
+// セグメントのフラグ
+#define	HUSEG_FLAG_BSS			(0x00000004u)	// bss。生データを持たない
+#define	HUSEG_FLAG_EXE			(0x00001000u)	// .ex で足される
+
+// セグメントの種類の先頭1バイト（種類 = セグメント番号）
+#define	HUSEG_KIND_NO(kind)		((u8)((kind) >> 24))
+#define	HUSEG_KIND_MAKE(no)		((u32)(no) << 24)
+
+// 公開シンボルの値（4バイト）
+#define	HUSYM_ATTR				(0xA0)
+#define	HUSYM_OBJ_MAKE(seg, off)	(((u32)HUSYM_ATTR << 24) | ((u32)(u8)(seg) << 16) | (u32)(u16)(off))
+#define	HUSYM_OBJ_SEG(value)	((u8)(((value) >> 16) & 0xFF))
+#define	HUSYM_OBJ_OFF(value)	((u16)((value) & 0xFFFF))
+#define	HUSYM_EXE_MAKE(addr)	(((u32)HUSYM_ATTR << 24) | ((u32)(addr) & 0x00FFFFFFu))
+#define	HUSYM_EXE_ADDR(value)	((u32)((value) & 0x00FFFFFFu))
+
+// ファイルの種類
+enum HuKind {
+	HUKIND_OBJ = 0,		// オブジェクトファイル（.o）
+	HUKIND_EXE			// 実行形式ファイル（.ex）
+};
+
+// セグメント。生データの位置は持たない（書き出しで決める）
+struct HUSEGMENT {
+	std::string			name;		// 16文字まで
+	u32					flags;
+	u32					address;
+	u32					kind;		// 生の値（HUSEG_KIND_NO で番号）
+	u32					extra;		// ヘッダの +0x2C
+	u32					size;		// 大きさ。bss は、領域の大きさ（data は空）
+	std::vector<u8>		data;		// 生データ（bss は空）
+	std::vector<u8>		cmd;		// コマンドデータ（生のバイト）
+};
+
+// 公開シンボル
+struct HUSYMBOL {
+	std::string	name;
+	u32			value;		// 生の値（HUSYM_*）
+};
+
+// ファイル1つ
+struct HUFILE {
+	HuKind					kind;
+	std::string				version;		// "0010"、"0011"（識別子の後ろ4桁）
+	u8						stamp[3];		// +0x09 の3バイト
+	u32						reserved;		// ヘッダの +0x2C
+	std::vector<HUSEGMENT>	segments;
+	std::vector<HUSYMBOL>	publics;
+	std::vector<std::string>	externs;	// 外部シンボルの名前（番号は 1 から）
+	u32						debugCount;
+	std::vector<u8>			debugTable;
+	std::vector<u8>			debugStrings;
+};
+
+// 空の HUFILE にする（種類とバージョンを決める。stamp は0）
+void init(HUFILE *file, HuKind kind, const char *version);
+
+// 読み込む。成功なら true。失敗したら false で、err に理由が入る（err は nullptr でもよい）
+bool load(const u8 *data, size_t size, HUFILE *file, std::string *err);
+
+// 書き出す。成功なら true。失敗（名前が長い、数が多いなど）したら false で、err に理由が入る
+bool save(const HUFILE *file, std::vector<u8> *out, std::string *err);
+
+}	// hufile
+}	// c62dev
+
+#endif	// __C62DEV_HUFILE_H__
