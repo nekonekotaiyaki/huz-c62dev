@@ -18,8 +18,8 @@
 //   ...   デバッグ情報の表、デバッグ情報の文字列
 //
 // 【ヘッダ】
-//   +0x00 識別子 9バイト。"Hu" + "OBJ" か "EXE" + "00" + バージョン2桁（"0010"、"0011" を見た）
-//   +0x09 3バイト。ファイルごとに値が違う（日時か ID のようなもの）。意味は不明。そのまま保つ
+//   +0x00 識別子 8バイト。"HuOBJ001"（.o）か "HuEXE001"（.ex）。ライブラリは "HuLIB001"
+//   +0x08 作成した日時（4バイト。1970年からの秒数と読める。実物の日付は 1995〜1996年）
 //   +0x0C セグメント数
 //   +0x10 公開シンボル数
 //   +0x14 公開シンボル表の位置、+0x18 その大きさ（4×個数）、+0x1C 公開シンボルの文字列の大きさ
@@ -41,8 +41,8 @@
 //   外部シンボルを参照するときの番号は 1 から（コマンドデータの中）
 //
 // 【資料にない、または推測で決めた点（CAUTION の一覧）】
-//   - 識別子のバージョンは、0010 と 0011 を見た。違いは分からない。どちらも同じ構造として読む
-//   - +0x09 の3バイトは、読んだ値をそのまま書き戻す。新しく作るときは0
+//   - 日時は、1970年からの秒数だと思われる（0x3078AC37 → 1995-10-09）。時刻の基準（UTC か現地）は分からない。値はそのまま保つ
+//   - 識別子の後ろ3文字は、見たものがすべて "001"。違うものは、読むときに失敗にする
 //   - セグメントの種類の +0x29〜+0x2B、ヘッダの +0x2C は、0 以外を見ていない。値をそのまま保つ
 //   - .ex の bss セグメントの生データの位置は、見ていない（.o は、その時点の位置だった）。書き出しは .o と同じにする
 //   - .ex の、セグメントのコマンドデータの位置と大きさは、すべて 0 だった。書き出しも 0
@@ -108,8 +108,7 @@ struct HUSYMBOL {
 // ファイル1つ
 struct HUFILE {
 	HuKind					kind;
-	std::string				version;		// "0010"、"0011"（識別子の後ろ4桁）
-	u8						stamp[3];		// +0x09 の3バイト
+	u32						stamp;			// +0x08 の日時
 	u32						reserved;		// ヘッダの +0x2C
 	std::vector<HUSEGMENT>	segments;
 	std::vector<HUSYMBOL>	publics;
@@ -161,8 +160,8 @@ bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::st
 // コマンドデータにする（終端 0x0000 まで）
 bool encodeRelocs(const std::vector<HURELOC> *relocs, std::vector<u8> *out, std::string *err);
 
-// 空の HUFILE にする（種類とバージョンを決める。stamp は0）
-void init(HUFILE *file, HuKind kind, const char *version);
+// 空の HUFILE にする（種類を決める。stamp は0）
+void init(HUFILE *file, HuKind kind);
 
 // 読み込む。成功なら true。失敗したら false で、err に理由が入る（err は nullptr でもよい）
 bool load(const u8 *data, size_t size, HUFILE *file, std::string *err);
