@@ -1,0 +1,295 @@
+//--------------------------------------------------------------------------------------------------
+// File		: test_hufile.cpp
+// Desc		: hufile のテスト。ファイルの中身は、すべてコードで組み立てる（実物は置かない）。
+//			: 環境変数 C62DEV_SAMPLES にフォルダーを入れると、そこの実物（LIST1.O など）の
+//			: 読み込み→書き出しが、1バイトも変わらないことも調べる（なければ飛ばす）
+//--------------------------------------------------------------------------------------------------
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "lib/hufile/hufile.h"
+
+using namespace c62dev::hufile;
+
+static int gFail = 0;
+static int gCount = 0;
+
+#define	CHECK(cond)	do { gCount++; if (!(cond)) { gFail++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } } while (0)
+#define	CHECK_EQ(a, b)	do { gCount++; if ((u64)(a) != (u64)(b)) { gFail++; printf("FAIL %s:%d: %s == %s (0x%llX vs 0x%llX)\n", __FILE__, __LINE__, #a, #b, (unsigned long long)(a), (unsigned long long)(b)); } } while (0)
+
+static void Put32(std::vector<u8> *v, size_t pos, u32 x)
+{
+	(*v)[pos] = (u8)(x >> 24);
+	(*v)[pos + 1] = (u8)(x >> 16);
+	(*v)[pos + 2] = (u8)(x >> 8);
+	(*v)[pos + 3] = (u8)x;
+}
+
+// .o の例（cseg 8バイト、bss 16バイト、公開2、外部1、デバッグあり）
+static void MakeObj(HUFILE *f)
+{
+	init(f, HUKIND_OBJ, "0011");
+	f->stamp[0] = 0x12; f->stamp[1] = 0x34; f->stamp[2] = 0x56;
+
+	HUSEGMENT cs;
+	cs.name = "cseg"; cs.flags = 1; cs.address = 0; cs.kind = HUSEG_KIND_MAKE(1); cs.extra = 0; cs.size = 8;
+	for (u32 i = 0; i < 8; i++) { cs.data.push_back((u8)(0xA0 + i)); }
+	cs.cmd.push_back(0x00); cs.cmd.push_back(0x08); cs.cmd.push_back(0x00);
+	f->segments.push_back(cs);
+
+	HUSEGMENT bs;
+	bs.name = "bseg"; bs.flags = HUSEG_FLAG_BSS | 1; bs.address = 0; bs.kind = HUSEG_KIND_MAKE(3); bs.extra = 0; bs.size = 16;
+	f->segments.push_back(bs);
+
+	HUSYMBOL s1 = { "main", HUSYM_OBJ_MAKE(1, 0) };
+	HUSYMBOL s2 = { "buf", HUSYM_OBJ_MAKE(2, 4) };
+	f->publics.push_back(s1);
+	f->publics.push_back(s2);
+	f->externs.push_back("pio_putstr");
+
+	f->debugCount = 1;
+	const u8 tbl[8] = { 0xFF, 0x02, 0, 0, 0, 0, 0, 0 };
+	f->debugTable.assign(tbl, tbl + 8);
+	const char *str = "a.c";
+	f->debugStrings.assign(str, str + 4);
+}
+
+static bool SameFile(const HUFILE *a, const HUFILE *b)
+{
+	if ((a->kind != b->kind) || (a->version != b->version) || (memcmp(a->stamp, b->stamp, 3) != 0) ||
+		(a->reserved != b->reserved) || (a->segments.size() != b->segments.size()) ||
+		(a->publics.size() != b->publics.size()) || (a->externs != b->externs) ||
+		(a->debugCount != b->debugCount) || (a->debugTable != b->debugTable) || (a->debugStrings != b->debugStrings)) {
+		return (false);
+	}
+	for (size_t i = 0; i < a->segments.size(); i++) {
+		const HUSEGMENT *x = &a->segments[i];
+		const HUSEGMENT *y = &b->segments[i];
+		if ((x->name != y->name) || (x->flags != y->flags) || (x->address != y->address) || (x->kind != y->kind) ||
+			(x->extra != y->extra) || (x->size != y->size) || (x->data != y->data) || (x->cmd != y->cmd)) {
+			return (false);
+		}
+	}
+	for (size_t i = 0; i < a->publics.size(); i++) {
+		if ((a->publics[i].name != b->publics[i].name) || (a->publics[i].value != b->publics[i].value)) {
+			return (false);
+		}
+	}
+	return (true);
+}
+
+static void testRoundTrip(void)
+{
+	HUFILE f;
+	MakeObj(&f);
+	std::vector<u8> bin;
+	std::string err;
+	CHECK(save(&f, &bin, &err));
+
+	// ヘッダの位置を、手計算の値と突き合わせる 
+	CHECK(memcmp(&bin[0], "HuOBJ0011", 9) == 0);
+	CHECK_EQ(bin[9], 0x12);
+	CHECK_EQ(bin[0x0F], 2);							// セグメント数
+	CHECK_EQ(bin[0x13], 2);							// 公開数
+	// 0x40 + 0x30*2 = 0xA0 が cseg の生データ。bss はなし。コマンドは 0xA8 
+	CHECK_EQ(bin[0x40 + 0x13], 0xA0);
+	CHECK_EQ(bin[0x40 + 0x17], 8);
+	CHECK_EQ(bin[0x40 + 0x1B], 0xA8);
+	CHECK_EQ(bin[0x40 + 0x1F], 3);
+	CHECK_EQ(bin[0x40 + 0x30 + 0x13], 0xA8);		// bss: データ位置 = その時点
+	CHECK_EQ(bin[0x40 + 0x30 + 0x17], 16);
+	// 公開表: 0xAB、4×2、文字列 "main\0buf\0" = 9 
+	CHECK_EQ(bin[0x17], 0xAB);
+	CHECK_EQ(bin[0x1B], 8);
+	CHECK_EQ(bin[0x1F], 9);
+	CHECK_EQ(bin[0xAB], 0xA0);
+	CHECK_EQ(bin[0xAC], 1);
+	CHECK_EQ(bin[0xAB + 8], 'm');
+	// 外部: 0xAB+8+9 = 0xBC、"pio_putstr\0" = 11 
+	CHECK_EQ(bin[0x27], 0xBC);
+	CHECK_EQ(bin[0x2B], 11);
+	// デバッグ: 0xBC+11 = 0xC7 
+	CHECK_EQ(bin[0x37], 0xC7);
+	CHECK_EQ(bin[0x3B], 8);
+	CHECK_EQ(bin[0x3F], 4);
+	CHECK_EQ(bin.size(), 0xC7 + 8 + 4);
+
+	HUFILE g;
+	CHECK(load(bin.data(), bin.size(), &g, &err));
+	CHECK(SameFile(&f, &g));
+	std::vector<u8> bin2;
+	CHECK(save(&g, &bin2, &err));
+	CHECK(bin == bin2);
+
+	// .ex（コマンドなし、外部なし、デバッグなし） 
+	HUFILE e;
+	init(&e, HUKIND_EXE, "0011");
+	HUSEGMENT cs;
+	cs.name = "cseg"; cs.flags = 0x1001; cs.address = 0x8000; cs.kind = HUSEG_KIND_MAKE(1); cs.extra = 0; cs.size = 4;
+	cs.data.assign(4, 0x5A);
+	e.segments.push_back(cs);
+	HUSYMBOL m = { "main", HUSYM_EXE_MAKE(0x8000) };
+	e.publics.push_back(m);
+	CHECK(save(&e, &bin, &err));
+	CHECK(memcmp(&bin[0], "HuEXE0011", 9) == 0);
+	CHECK_EQ(bin[0x40 + 0x1B], 0);					// コマンド位置 0
+	CHECK_EQ(bin[0x27], 0);							// 外部位置 0
+	CHECK_EQ(bin[0x37], 0);
+	CHECK_EQ(bin.size(), 0x70 + 4 + 4 + 5);
+	CHECK_EQ(bin[0x70 + 4], 0xA0);
+	CHECK_EQ(bin[0x70 + 5], 0x00);
+	CHECK_EQ(bin[0x70 + 6], 0x80);
+	CHECK_EQ(HUSYM_EXE_ADDR(0xA0008000u), 0x8000);
+	CHECK(load(bin.data(), bin.size(), &g, &err));
+	CHECK(SameFile(&e, &g));
+	CHECK(g.kind == HUKIND_EXE);
+
+	// 空（セグメントも、シンボルもない） 
+	HUFILE z;
+	init(&z, HUKIND_OBJ, "0010");
+	CHECK(save(&z, &bin, &err));
+	CHECK_EQ(bin.size(), 0x40);
+	CHECK(load(bin.data(), bin.size(), &g, &err));
+	CHECK(SameFile(&z, &g));
+}
+
+static void testSaveErrors(void)
+{
+	HUFILE f;
+	std::vector<u8> bin;
+	std::string err;
+
+	MakeObj(&f);
+	f.segments[0].name = "12345678901234567";
+	CHECK(!save(&f, &bin, &err));
+	CHECK(!err.empty());
+
+	MakeObj(&f);
+	f.segments[0].size = 9;
+	CHECK(!save(&f, &bin, &err));
+
+	MakeObj(&f);
+	f.segments[1].data.push_back(1);
+	CHECK(!save(&f, &bin, &err));
+
+	MakeObj(&f);
+	f.version = "11";
+	CHECK(!save(&f, &bin, nullptr));
+
+	MakeObj(&f);
+	f.publics[0].name = std::string("a\0b", 3);
+	CHECK(!save(&f, &bin, &err));
+
+	MakeObj(&f);
+	f.kind = HUKIND_EXE;
+	CHECK(!save(&f, &bin, &err));		// .ex にコマンドは置けない
+
+	MakeObj(&f);
+	f.debugCount = 0;
+	CHECK(!save(&f, &bin, &err));
+}
+
+static void testLoadErrors(void)
+{
+	HUFILE f, g;
+	MakeObj(&f);
+	std::vector<u8> good;
+	std::string err;
+	CHECK(save(&f, &good, &err));
+
+	// 短い 
+	CHECK(!load(good.data(), 0x3F, &g, &err));
+	CHECK(!load(good.data(), 0, &g, nullptr));
+	// 途中で切れている（どこで切っても失敗する） 
+	for (size_t n = 0x40; n < good.size(); n++) {
+		bool ok = load(good.data(), n, &g, &err);
+		// 末尾（デバッグ文字列の一部）が足りないものも含めて、すべて失敗する 
+		CHECK(!ok);
+	}
+	// 識別子 
+	std::vector<u8> b = good;
+	b[0] = 'X';
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	b = good; b[5] = 'x';
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 数が大きすぎる 
+	b = good; Put32(&b, 0x0C, 0xFFFFFFFFu);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	b = good; Put32(&b, 0x10, 0xFFFFFFFFu);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	b = good; Put32(&b, 0x20, 0xFFFFFFFFu);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 位置があふれる 
+	b = good; Put32(&b, 0x14, 0xFFFFFFF0u);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	b = good; Put32(&b, 0x40 + 0x10, 0xFFFFFFF0u);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	b = good; Put32(&b, 0x40 + 0x18, 0xFFFFFFF0u);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	b = good; Put32(&b, 0x34, 0xFFFFFFF0u);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 公開表の大きさが合わない 
+	b = good; Put32(&b, 0x18, 4);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 文字列の NUL がない（"main\0buf\0" の最後の NUL を潰す） 
+	b = good; b[0xAB + 8 + 8] = 'x';
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 文字列が余る（個数を減らす） 
+	b = good; Put32(&b, 0x10, 1); Put32(&b, 0x18, 4);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 個数が0なのに外部文字列がある 
+	b = good; Put32(&b, 0x20, 0);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// デバッグ個数があるのに大きさ0 
+	b = good; Put32(&b, 0x38, 0); Put32(&b, 0x3C, 0);
+	CHECK(!load(b.data(), b.size(), &g, &err));
+	// 元は読める 
+	CHECK(load(good.data(), good.size(), &g, &err));
+}
+
+static void testSamples(void)
+{
+	const char *dir = getenv("C62DEV_SAMPLES");
+	if (dir == nullptr) {
+		printf("C62DEV_SAMPLES なし: 実物のテストは飛ばす\n");
+		return;
+	}
+	// フォルダーの中の、これらの名前を探す（なければ飛ばす） 
+	const char *names[] = { "LIST1.O", "LIST1.EX", "_STACK.O", "_STARTUP.O", "p_entry.o" };
+	for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		std::string path = std::string(dir) + "/" + names[i];
+		FILE *fp = fopen(path.c_str(), "rb");
+		if (fp == nullptr) {
+			printf("  %s: なし\n", names[i]);
+			continue;
+		}
+		std::vector<u8> bin;
+		u8 buf[4096];
+		size_t n;
+		while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+			bin.insert(bin.end(), buf, buf + n);
+		}
+		fclose(fp);
+		HUFILE f;
+		std::string err;
+		bool ok = load(bin.data(), bin.size(), &f, &err);
+		if (!ok) { printf("  %s: %s\n", names[i], err.c_str()); }
+		CHECK(ok);
+		std::vector<u8> out;
+		CHECK(save(&f, &out, &err));
+		bool same = (out == bin);
+		if (!same) { printf("  %s: 書き出しが一致しない (%zu vs %zu)\n", names[i], out.size(), bin.size()); }
+		CHECK(same);
+		printf("  %s: 一致 (%zu バイト)\n", names[i], bin.size());
+	}
+}
+
+int main(void)
+{
+	testRoundTrip();
+	testSaveErrors();
+	testLoadErrors();
+	testSamples();
+	printf("%d checks, %d failed\n", gCount, gFail);
+	return (gFail == 0 ? 0 : 1);
+}
