@@ -73,6 +73,9 @@ static u32 PubAddr(const HUFILE *f, const char *name)
 {
 	for (size_t i = 0; i < f->publics.size(); i++) {
 		if (f->publics[i].name == name) {
+			if (f->publics[i].attr == HUSYM_ATTR_GP) {
+				return (f->publics[i].address);
+			}
 			return ((f->publics[i].attr == HUSYM_ATTR_WIDE) ? f->publics[i].value : HUSYM_EXE_ADDR(f->publics[i].value));
 		}
 	}
@@ -235,6 +238,45 @@ static void testWide(void)
 		CHECK_EQ(PubAddr(&back, "main"), cases[i].address + 4);
 		CHECK_EQ(bin.size(), 0x40 + 0x30 + 24 + (cases[i].wide ? 12 : 8) + 11 + 0);
 	}
+}
+
+// offset クラスのシンボルは 0xA6（実物の fxlk の near 変数2つの出力と同じ値）。cseg の main は 0xA0 のまま 
+static void testGpSymbols(void)
+{
+	HUFILE o;
+	init(&o, HUKIND_OBJ);
+	AddSeg(&o, "cseg", 1, 0x01, 4);
+	AddSeg(&o, "gdseg", 5, 0x42, 4);
+	AddSeg(&o, "gbseg", 6, 0x44, 4);
+	AddPub(&o, "main", 1, 0);
+	AddPub(&o, "v2", 5, 0);
+	AddPub(&o, "v1", 6, 0);
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("t.o", o));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	HUFILE out;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(FindSeg(&out, "gdseg")->address, 0x8004);
+	CHECK_EQ(FindSeg(&out, "gbseg")->address, 0x8008);
+	CHECK_EQ(out.publics.size(), 3);
+	CHECK(out.publics[0].attr == HUSYM_ATTR);
+	CHECK_EQ(HUSYM_EXE_ADDR(out.publics[0].value), 0x8000);
+	CHECK(out.publics[1].attr == HUSYM_ATTR_GP);
+	CHECK_EQ(out.publics[1].value, 0xFFFF8000u);		// 0x8004 - gp（0x10004）
+	CHECK_EQ(out.publics[1].address, 0x8004u);
+	CHECK(out.publics[2].attr == HUSYM_ATTR_GP);
+	CHECK_EQ(out.publics[2].value, 0xFFFF8004u);
+	CHECK_EQ(out.publics[2].address, 0x8008u);
+	// 実物の fxlk のマップと同じ _S、_E（gp の分の 0x8000 を足す） 
+	std::vector<u8> bin;
+	HUFILE back;
+	CHECK(save(&out, &bin, &err));
+	CHECK_EQ(bin.size(), 0x40 + 0x30 * 3 + 4 + 4 + 24 + 11);
+	CHECK(load(bin.data(), bin.size(), &back, &err));
+	CHECK_EQ(back.publics[2].address, 0x8008u);
 }
 
 static void testLibrary(void)
@@ -835,6 +877,7 @@ int main(void)
 {
 	testBasic();
 	testWide();
+	testGpSymbols();
 	testLibrary();
 	testSpecial();
 	testClasses();

@@ -248,6 +248,15 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 				sym.value = GetBe32(e + 2);
 				pos += 6;
 			}
+			else if (e[0] == HUSYM_ATTR_GP) {
+				if ((pos + 10 > pubSize) || (e[1] != 0x00)) {
+					return (SetError(err, "公開シンボル " + sym.name + " の 0xA6 の形が違う"));
+				}
+				sym.attr = HUSYM_ATTR_GP;
+				sym.value = GetBe32(e + 2);
+				sym.address = GetBe32(e + 6);
+				pos += 10;
+			}
 			else {
 				sym.value = GetBe32(e);
 				pos += 4;
@@ -360,7 +369,8 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 	u32 pubOffset = pos;
 	u32 pubSize = 0;
 	for (size_t i = 0; i < file->publics.size(); i++) {
-		pubSize += (file->publics[i].attr == HUSYM_ATTR_WIDE) ? 6 : 4;
+		u8 a = file->publics[i].attr;
+		pubSize += (a == HUSYM_ATTR_GP) ? 10 : ((a == HUSYM_ATTR_WIDE) ? 6 : 4);
 	}
 	pos += pubSize + pubStrSize;
 	u32 extOffset = 0;
@@ -423,6 +433,13 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 			p[pubPos + 1] = 0x00;
 			PutBe32(p + pubPos + 2, file->publics[i].value);
 			pubPos += 6;
+		}
+		else if (file->publics[i].attr == HUSYM_ATTR_GP) {
+			p[pubPos] = HUSYM_ATTR_GP;
+			p[pubPos + 1] = 0x00;
+			PutBe32(p + pubPos + 2, file->publics[i].value);
+			PutBe32(p + pubPos + 6, file->publics[i].address);
+			pubPos += 10;
 		}
 		else {
 			PutBe32(p + pubPos, file->publics[i].value);

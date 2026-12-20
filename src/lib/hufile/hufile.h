@@ -38,9 +38,10 @@
 // 【公開シンボル表の値】（4バイト）
 //   .o: 0xA0、セグメント番号（1バイト）、セグメント内のオフセット（2バイト）
 //   .ex: 0xA0、アドレス（3バイト）。または、0xA2、0x00、アドレス（4バイト）の6バイト（実物の fxlk の出力で確認。
-//        セグメントの終わりが 0x00FFFFFF を超えるときは、公開シンボルのアドレスが24bitに収まっていても、全件が
-//        この形になる。実物の fxlk で、配置が 0x8000 のとき 0xA0、0x00FFFFF0 と 0x00FFFFFE と 0x01000000、
-//        0xFFFFC000 のとき 0xA2 だった）
+//        そのシンボルのセグメントの終わりが 0x00FFFFFF を超えるときは、アドレスが24bitに収まっていても、この形になる。
+//        実物の fxlk で、配置が 0x8000 のとき 0xA0、0x00FFFFF0 と 0x00FFFFFE と 0x01000000、0xFFFFC000 のとき 0xA2 だった）
+//        または、0xA6、0x00、gp との差（4バイト）、アドレス（4バイト）の10バイト（offset クラスのセグメントのシンボル。
+//        実物の fxlk で、near 変数 2つが 0xA6 で、同じファイルの cseg の main は 0xA0 だった）
 //   外部シンボルを参照するときの番号は 1 から（コマンドデータの中）
 //
 // 【資料にない、または推測で決めた点（CAUTION の一覧）】
@@ -51,7 +52,7 @@
 //   - .ex の、セグメントのコマンドデータの位置と大きさは、すべて 0 だった。書き出しも 0
 //   - コマンドデータ（リロケーション）は、HUSEGMENT では生のバイトで持つ。解釈は decodeRelocs（範囲は下の説明）
 //   - デバッグ情報の中身も、ここでは解釈しない
-//   - 0xA2 の2バイト目は、実物ではすべて 0x00 だった。0x00 でなければ、読み込みでエラーにする
+//   - 0xA2、0xA6 の2バイト目は、実物ではすべて 0x00 だった。0x00 でなければ、読み込みでエラーにする
 //   - 公開シンボル数が0のときの、表の位置は、見ていない（書き出しは、その時点の位置）
 //--------------------------------------------------------------------------------------------------
 #ifndef	__C62DEV_HUFILE_H__
@@ -88,6 +89,7 @@ namespace hufile {
 #define	HUSYM_OBJ_SEG(value)	((u8)(((value) >> 16) & 0xFF))
 #define	HUSYM_OBJ_OFF(value)	((u16)((value) & 0xFFFF))
 #define	HUSYM_ATTR_WIDE			(0xA2)		// .ex の32bitアドレスの形（6バイト）。value にアドレスをそのまま持つ
+#define	HUSYM_ATTR_GP			(0xA6)		// .ex の gp 相対（offset クラス）の形（10バイト）。value が gp との差、address が実アドレス
 #define	HUSYM_EXE_MAKE(addr)	(((u32)HUSYM_ATTR << 24) | ((u32)(addr) & 0x00FFFFFFu))
 #define	HUSYM_EXE_ADDR(value)	((u32)((value) & 0x00FFFFFFu))
 
@@ -113,7 +115,8 @@ struct HUSEGMENT {
 struct HUSYMBOL {
 	std::string	name;
 	u32			value;				// 生の値（HUSYM_*）。attr が HUSYM_ATTR_WIDE のときは、アドレスそのもの
-	u8			attr = HUSYM_ATTR;	// HUSYM_ATTR（4バイトの形）または HUSYM_ATTR_WIDE（6バイトの形）
+	u8			attr = HUSYM_ATTR;	// HUSYM_ATTR（4バイト）、HUSYM_ATTR_WIDE（6バイト）、HUSYM_ATTR_GP（10バイト）
+	u32			address = 0;		// HUSYM_ATTR_GP のときの実アドレス
 };
 
 // ファイル1つ
