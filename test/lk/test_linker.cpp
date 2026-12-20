@@ -431,6 +431,15 @@ static void testErrors(void)
 	CHECK(!link(&objs, &libs, &cfg, &out, &err));
 	cfg.places.clear();
 
+	// 重なりの確認を止める（-I） 
+	cfg.places.push_back(pl);
+	cfg.places[0].address = 0x8004;
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	cfg.noOverlapCheck = true;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	cfg.noOverlapCheck = false;
+	cfg.places.clear();
+
 	// jal の範囲外（26ビット = ±32MB を超える） 
 	HUFILE near, far;
 	init(&near, HUKIND_OBJ);

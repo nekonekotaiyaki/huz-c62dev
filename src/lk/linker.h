@@ -68,6 +68,7 @@ struct LKPLACE {
 struct LKCONFIG {
 	u32						base;		// 指定がないセグメントの先頭
 	u32						stamp;		// 出力の日時
+	bool					noOverlapCheck;	// true なら、セグメントの重なりを調べない（fxlk の -I）
 	std::vector<LKPLACE>	places;
 };
 

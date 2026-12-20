@@ -30,5 +30,25 @@ target_link_libraries(test_linker PRIVATE
 
 add_test(NAME test_linker COMMAND test_linker)
 
+add_executable(test_cmdline
+	lk/test_cmdline.cpp
+)
+
+target_link_libraries(test_cmdline PRIVATE
+	c62dev_lkcli
+)
+
+add_test(NAME test_cmdline COMMAND test_cmdline)
+
+add_executable(test_lkrun
+	lk/test_lkrun.cpp
+)
+
+target_link_libraries(test_lkrun PRIVATE
+	c62dev_lkcli
+)
+
+add_test(NAME test_lkrun COMMAND test_lkrun)
+
 # tools/test.sh が、このターゲットだけをビルドする。テストを足したら、ここに加える
-add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker)
+add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_cmdline test_lkrun)
