@@ -648,29 +648,24 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 		seg.data = w.groups[g].data;
 		out->segments.push_back(seg);
 	}
-	// 公開シンボルの形: セグメントの終わりが 24bit を超えるときは、全件を 0xA2 の形（32bit）にする
-	bool wide = false;
-	for (size_t g = 0; g < w.groups.size(); g++) {
-		if ((w.groups[g].size != 0) && ((u64)w.groups[g].base + w.groups[g].size - 1 > 0x00FFFFFFu)) {
-			wide = true;
-		}
-	}
+	// 公開シンボルの形: シンボルのセグメントで決める。offset クラスは 0xA6（gp との差とアドレス）、終わりが
+	// 24bit を超えるセグメントは 0xA2（32bit）、それ以外は 0xA0（24bit）
+	u32 gp = 0;
+	GpBase(&w, &gp);
 	for (size_t i = 0; i < w.objs.size(); i++) {
 		for (size_t k = 0; k < w.objs[i].file.publics.size(); k++) {
 			const std::string *n = &w.objs[i].file.publics[k].name;
-			u32 addr = SymbolAddress(&w, &w.symbols[*n]);
-			if (addr > 0x00FFFFFFu) {
-				wide = true;
-			}
-		}
-	}
-	for (size_t i = 0; i < w.objs.size(); i++) {
-		for (size_t k = 0; k < w.objs[i].file.publics.size(); k++) {
-			const std::string *n = &w.objs[i].file.publics[k].name;
-			u32 addr = SymbolAddress(&w, &w.symbols[*n]);
+			const SYMBOL *sy = &w.symbols[*n];
+			u32 addr = SymbolAddress(&w, sy);
+			const GROUP *g = &w.groups[w.objs[sy->obj].segGroup[sy->seg]];
 			HUSYMBOL s;
 			s.name = *n;
-			if (wide) {
+			if (g->offset) {
+				s.attr = HUSYM_ATTR_GP;
+				s.value = addr - gp;
+				s.address = addr;
+			}
+			else if ((addr > 0x00FFFFFFu) || ((g->size != 0) && ((u64)g->base + g->size - 1 > 0x00FFFFFFu))) {
 				s.attr = HUSYM_ATTR_WIDE;
 				s.value = addr;
 			}

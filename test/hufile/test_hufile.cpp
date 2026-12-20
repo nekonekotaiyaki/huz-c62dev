@@ -71,7 +71,7 @@ static bool SameFile(const HUFILE *a, const HUFILE *b)
 		}
 	}
 	for (size_t i = 0; i < a->publics.size(); i++) {
-		if ((a->publics[i].name != b->publics[i].name) || (a->publics[i].value != b->publics[i].value) || (a->publics[i].attr != b->publics[i].attr)) {
+		if ((a->publics[i].name != b->publics[i].name) || (a->publics[i].value != b->publics[i].value) || (a->publics[i].attr != b->publics[i].attr) || (a->publics[i].address != b->publics[i].address)) {
 			return (false);
 		}
 	}
@@ -184,6 +184,48 @@ static void testRoundTrip(void)
 		CHECK(!load(bad.data(), bad.size(), &wg, &err));
 		bad = wb;
 		bad[0x1B] = 15;										// 表の大きさを、1つ減らす（文字列の位置もずれる）
+		CHECK(!load(bad.data(), bad.size(), &wg, &err));
+	}
+
+	// .ex の 0xA6 の形（10バイト。gp との差とアドレス）。実物の fxlk の出力（near 変数2つと main）と同じ並び 
+	{
+		HUFILE w;
+		init(&w, HUKIND_EXE);
+		w.segments.push_back(cs);
+		HUSYMBOL mn = { "main", HUSYM_EXE_MAKE(0x8000) };
+		w.publics.push_back(mn);
+		HUSYMBOL gp;
+		gp.name = "v2";
+		gp.attr = HUSYM_ATTR_GP;
+		gp.value = 0xFFFF8000u;
+		gp.address = 0x00008004u;
+		w.publics.push_back(gp);
+		gp.name = "v1";
+		gp.value = 0xFFFF8004u;
+		gp.address = 0x00008008u;
+		w.publics.push_back(gp);
+		std::vector<u8> wb;
+		CHECK(save(&w, &wb, &err));
+		CHECK_EQ(wb[0x1B], 4 + 10 + 10);						// 実物は 0x18
+		CHECK_EQ(wb[0x70 + 4], 0xA0);
+		CHECK_EQ(wb[0x70 + 8], 0xA6);
+		CHECK_EQ(wb[0x70 + 9], 0x00);
+		CHECK_EQ(wb[0x70 + 10], 0xFF);
+		CHECK_EQ(wb[0x70 + 12], 0x80);
+		CHECK_EQ(wb[0x70 + 13], 0x00);
+		CHECK_EQ(wb[0x70 + 16], 0x80);
+		CHECK_EQ(wb[0x70 + 17], 0x04);
+		CHECK_EQ(wb[0x70 + 18], 0xA6);
+		CHECK_EQ(wb[0x70 + 23], 0x04);
+		CHECK_EQ(wb[0x70 + 27], 0x08);
+		HUFILE wg;
+		CHECK(load(wb.data(), wb.size(), &wg, &err));
+		CHECK(SameFile(&w, &wg));
+		CHECK(wg.publics[1].attr == HUSYM_ATTR_GP);
+		CHECK_EQ(wg.publics[1].value, 0xFFFF8000u);
+		CHECK_EQ(wg.publics[2].address, 0x8008u);
+		std::vector<u8> bad = wb;
+		bad[0x70 + 9] = 0x01;
 		CHECK(!load(bad.data(), bad.size(), &wg, &err));
 	}
 
