@@ -145,6 +145,14 @@ static void testFormat(void)
 	CHECK_EQ(cmd.format, LKFORMAT_MOT);
 	CHECK(Parse("-H a.o", &cmd, &err, &files));
 	CHECK_EQ(cmd.format, LKFORMAT_HEX);
+	// -m、-y は、出力とは別に追加で書く
+	CHECK(Parse("a.o", &cmd, &err, &files));
+	CHECK(!cmd.map && !cmd.sym);
+	CHECK(Parse("-m -y a.o", &cmd, &err, &files));
+	CHECK(cmd.map && cmd.sym && cmd.mapPath.empty() && cmd.symPath.empty());
+	CHECK_EQ(cmd.inputs.size(), 1);
+	CHECK(Parse("-mx.map -yx.sym -o y.ex a.o", &cmd, &err, &files));
+	CHECK(cmd.mapPath == "x.map" && cmd.symPath == "x.sym" && cmd.format == LKFORMAT_EX);
 	// 複数あれば、最後だけが有効（実機の fxlk と同じ） 
 	CHECK(Parse("-Bx.bin -Mx.mot -Hx.hex -bx.bx a.o", &cmd, &err, &files));
 	CHECK_EQ(cmd.format, LKFORMAT_BX);
@@ -174,7 +182,7 @@ static void testErrors(void)
 	CHECK(!Parse("/ seg,1000 a.o", &cmd, &err, &files));		// 書式の取り違え
 	CHECK(!Parse("-S abc a.o", &cmd, &err, &files));
 	CHECK(!Parse("-vv a.o", &cmd, &err, &files));
-	const char *unsupported[] = { "-s x.ex", "-m", "-r", "-P", "-y", "-e1", "-z" };
+	const char *unsupported[] = { "-s x.ex", "-r", "-P", "-e1", "-z" };
 	for (size_t i = 0; i < sizeof(unsupported) / sizeof(unsupported[0]); i++) {
 		std::string line = std::string(unsupported[i]) + " a.o";
 		CHECK(!Parse(line.c_str(), &cmd, &err, &files));

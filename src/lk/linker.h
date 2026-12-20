@@ -80,12 +80,36 @@ struct LKCONFIG {
 	std::vector<LKPLACE>	places;
 };
 
+// リンクの結果の詳細（マップ、シンボルファイル用）
+struct LKINFOSEG {					// 入力の .o の1セグメントの置き場所
+	std::string				name;
+	u32						start;
+	u32						end;		// 最後のバイト
+	u32						size;
+};
+struct LKINFOMODULE {				// 入力の .o（.A の部品は、リンクに使ったものだけ。名前は 「.Aのファイル名(部品名)」）
+	std::string				name;
+	std::vector<LKINFOSEG>	segments;	// 大きさが0のものは、入れない
+};
+struct LKINFOSYMBOL {				// 公開シンボルと、特殊シンボル（_S<名前>、_E<名前>）
+	std::string				name;
+	u32						value;		// gp 相対の公開シンボルは gp との差。特殊シンボルは、その値（offset クラスは +0x8000 を含む）
+	u32						address;	// gp 相対のときの実アドレス
+	u32						file;		// 入力ファイルの番号（1から。.A の部品も、リンクに使った順に数える）。特殊シンボルは 1
+	bool					gp;			// マップの「値/アドレス/」の形で出すもの（gp 相対の公開シンボルと、offset クラスの _S、_E）
+};
+struct LKINFO {
+	std::vector<LKINFOMODULE>	modules;
+	std::vector<LKINFOSYMBOL>	symbols;	// 公開シンボル（.ex の順）、続いて、セグメントごとの _S、_E
+};
+
 // 設定の初期値にする
 void initConfig(LKCONFIG *config);
 
 // リンクする。成功なら true。失敗したら false で、err に理由が入る（err は nullptr でもよい）
+// info が nullptr でなければ、マップ、シンボルファイル用の情報も返す
 bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *libs, const LKCONFIG *config,
-	hufile::HUFILE *out, std::string *err);
+	hufile::HUFILE *out, std::string *err, LKINFO *info = nullptr);
 
 }	// lk
 }	// c62dev

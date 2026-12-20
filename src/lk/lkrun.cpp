@@ -7,6 +7,7 @@
 #include <time.h>
 #include "cmdline.h"
 #include "linker.h"
+#include "mapfile.h"
 #include "version.h"
 
 using namespace c62dev::hufile;
@@ -91,12 +92,12 @@ void printUsage(FILE *out, const char *prog)
 	fprintf(out, "\t-v\t\t\tverbose mode\n");
 	fprintf(out, "\t-p segname,adr[,len]\tset segment start address\n");
 	fprintf(out, "\t-P[adr]\t\t\tset object start address (not supported)\n");
-	fprintf(out, "\t-m[file]\t\toutput mapfile (not supported)\n");
+	fprintf(out, "\t-m[file]\t\toutput mapfile\n");
 	fprintf(out, "\t-M[file]\t\toutput motorola S format\n");
 	fprintf(out, "\t-b[file]\t\toutput bx file\n");
 	fprintf(out, "\t-B[file]\t\toutput bin file\n");
 	fprintf(out, "\t-H[file]\t\toutput hex file\n");
-	fprintf(out, "\t-y[file]\t\toutput sym file (not supported)\n");
+	fprintf(out, "\t-y[file]\t\toutput sym file\n");
 	fprintf(out, "\t-e[mode]\t\tmemory saving mode(1-3) (not supported)\n");
 	fprintf(out, "\t-r\t\t\tmake relocatable object (not supported)\n");
 	fprintf(out, "\t-I\t\t\tignore address overlap error\n");
@@ -156,7 +157,8 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 
 	cmd.config.stamp = (u32)time(nullptr);
 	HUFILE ex;
-	if (!link(&objs, &libs, &cmd.config, &ex, &err)) {
+	LKINFO info;
+	if (!link(&objs, &libs, &cmd.config, &ex, &err, &info)) {
 		fprintf(errOut, "huzlk: %s\n", err.c_str());
 		return (1);
 	}
@@ -181,6 +183,27 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 	if (fclose(fp) != 0) {
 		fprintf(errOut, "huzlk: file can't create (%s)\n", path.c_str());
 		return (1);
+	}
+
+	// マップ、シンボルファイル（出力ファイルとは別に、追加で書く） 
+	for (int k = 0; k < 2; k++) {
+		if (!(k ? cmd.sym : cmd.map)) {
+			continue;
+		}
+		std::string p = k ? cmd.symPath : cmd.mapPath;
+		if (p.empty()) {
+			p = DefaultOutput(path, k ? ".sym" : ".map");
+		}
+		std::vector<u8> data = k ? makeSymbolFile(&info) : makeMap(&info, &ex);
+		FILE *f = fopen(p.c_str(), "wb");
+		bool ok = (f != nullptr) && (fwrite(data.data(), 1, data.size(), f) == data.size());
+		if (f != nullptr) {
+			ok = (fclose(f) == 0) && ok;
+		}
+		if (!ok) {
+			fprintf(errOut, "huzlk: file can't create (%s)\n", p.c_str());
+			return (1);
+		}
 	}
 
 	if (cmd.verbose) {
