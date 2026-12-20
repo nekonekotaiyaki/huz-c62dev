@@ -224,9 +224,6 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 	if (pubCount > size) {
 		return (SetError(err, "公開シンボル数が多すぎる"));
 	}
-	if (pubSize != pubCount * 4) {
-		return (SetError(err, "公開シンボル表の大きさが、個数×4 と合わない"));
-	}
 	if (!InRange(size, pubOffset, pubSize) || !InRange(size, (u64)pubOffset + pubSize, pubStrSize)) {
 		return (SetError(err, "公開シンボルがファイルの外にある"));
 	}
@@ -235,11 +232,30 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 		if (!SplitStrings(data + pubOffset + pubSize, pubStrSize, pubCount, &names)) {
 			return (SetError(err, "公開シンボルの文字列が、個数と大きさに合わない"));
 		}
+		u32 pos = 0;
 		for (u32 i = 0; i < pubCount; i++) {
 			HUSYMBOL sym;
 			sym.name = names[i];
-			sym.value = GetBe32(data + pubOffset + i * 4);
+			if (pos + 4 > pubSize) {
+				return (SetError(err, "公開シンボル表の大きさが、個数と合わない"));
+			}
+			const u8 *e = data + pubOffset + pos;
+			if (e[0] == HUSYM_ATTR_WIDE) {
+				if ((pos + 6 > pubSize) || (e[1] != 0x00)) {
+					return (SetError(err, "公開シンボル " + sym.name + " の 0xA2 の形が違う"));
+				}
+				sym.attr = HUSYM_ATTR_WIDE;
+				sym.value = GetBe32(e + 2);
+				pos += 6;
+			}
+			else {
+				sym.value = GetBe32(e);
+				pos += 4;
+			}
 			file->publics.push_back(sym);
+		}
+		if (pos != pubSize) {
+			return (SetError(err, "公開シンボル表の大きさが、個数と合わない"));
 		}
 	}
 
@@ -342,7 +358,10 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 		pos += (u32)file->segments[i].cmd.size();
 	}
 	u32 pubOffset = pos;
-	u32 pubSize = (u32)file->publics.size() * 4;
+	u32 pubSize = 0;
+	for (size_t i = 0; i < file->publics.size(); i++) {
+		pubSize += (file->publics[i].attr == HUSYM_ATTR_WIDE) ? 6 : 4;
+	}
 	pos += pubSize + pubStrSize;
 	u32 extOffset = 0;
 	if (!file->externs.empty()) {
@@ -397,8 +416,18 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 	}
 
 	u32 strPos = pubOffset + pubSize;
+	u32 pubPos = pubOffset;
 	for (size_t i = 0; i < file->publics.size(); i++) {
-		PutBe32(p + pubOffset + i * 4, file->publics[i].value);
+		if (file->publics[i].attr == HUSYM_ATTR_WIDE) {
+			p[pubPos] = HUSYM_ATTR_WIDE;
+			p[pubPos + 1] = 0x00;
+			PutBe32(p + pubPos + 2, file->publics[i].value);
+			pubPos += 6;
+		}
+		else {
+			PutBe32(p + pubPos, file->publics[i].value);
+			pubPos += 4;
+		}
 		const std::string *name = &file->publics[i].name;
 		memcpy(p + strPos, name->c_str(), name->size() + 1);
 		strPos += (u32)name->size() + 1;
