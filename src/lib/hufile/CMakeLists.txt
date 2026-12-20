@@ -3,6 +3,8 @@
 add_library(c62dev_hufile STATIC
 	hufile.h
 	hufile.cpp
+	hulib.h
+	hulib.cpp
 )
 
 target_include_directories(c62dev_hufile PUBLIC

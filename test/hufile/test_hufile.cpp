@@ -28,8 +28,8 @@ static void Put32(std::vector<u8> *v, size_t pos, u32 x)
 // .o の例（cseg 8バイト、bss 16バイト、公開2、外部1、デバッグあり）
 static void MakeObj(HUFILE *f)
 {
-	init(f, HUKIND_OBJ, "0011");
-	f->stamp[0] = 0x12; f->stamp[1] = 0x34; f->stamp[2] = 0x56;
+	init(f, HUKIND_OBJ);
+	f->stamp = 0x31123456u;
 
 	HUSEGMENT cs;
 	cs.name = "cseg"; cs.flags = 1; cs.address = 0; cs.kind = HUSEG_KIND_MAKE(1); cs.extra = 0; cs.size = 8;
@@ -56,7 +56,7 @@ static void MakeObj(HUFILE *f)
 
 static bool SameFile(const HUFILE *a, const HUFILE *b)
 {
-	if ((a->kind != b->kind) || (a->version != b->version) || (memcmp(a->stamp, b->stamp, 3) != 0) ||
+	if ((a->kind != b->kind) || (a->stamp != b->stamp) ||
 		(a->reserved != b->reserved) || (a->segments.size() != b->segments.size()) ||
 		(a->publics.size() != b->publics.size()) || (a->externs != b->externs) ||
 		(a->debugCount != b->debugCount) || (a->debugTable != b->debugTable) || (a->debugStrings != b->debugStrings)) {
@@ -87,8 +87,10 @@ static void testRoundTrip(void)
 	CHECK(save(&f, &bin, &err));
 
 	// ヘッダの位置を、手計算の値と突き合わせる 
-	CHECK(memcmp(&bin[0], "HuOBJ0011", 9) == 0);
+	CHECK(memcmp(&bin[0], "HuOBJ001", 8) == 0);
+	CHECK_EQ(bin[8], 0x31);
 	CHECK_EQ(bin[9], 0x12);
+	CHECK_EQ(bin[11], 0x56);
 	CHECK_EQ(bin[0x0F], 2);							// セグメント数
 	CHECK_EQ(bin[0x13], 2);							// 公開数
 	// 0x40 + 0x30*2 = 0xA0 が cseg の生データ。bss はなし。コマンドは 0xA8 
@@ -123,7 +125,7 @@ static void testRoundTrip(void)
 
 	// .ex（コマンドなし、外部なし、デバッグなし） 
 	HUFILE e;
-	init(&e, HUKIND_EXE, "0011");
+	init(&e, HUKIND_EXE);
 	HUSEGMENT cs;
 	cs.name = "cseg"; cs.flags = 0x1001; cs.address = 0x8000; cs.kind = HUSEG_KIND_MAKE(1); cs.extra = 0; cs.size = 4;
 	cs.data.assign(4, 0x5A);
@@ -131,7 +133,7 @@ static void testRoundTrip(void)
 	HUSYMBOL m = { "main", HUSYM_EXE_MAKE(0x8000) };
 	e.publics.push_back(m);
 	CHECK(save(&e, &bin, &err));
-	CHECK(memcmp(&bin[0], "HuEXE0011", 9) == 0);
+	CHECK(memcmp(&bin[0], "HuEXE001", 8) == 0);
 	CHECK_EQ(bin[0x40 + 0x1B], 0);					// コマンド位置 0
 	CHECK_EQ(bin[0x27], 0);							// 外部位置 0
 	CHECK_EQ(bin[0x37], 0);
@@ -146,7 +148,7 @@ static void testRoundTrip(void)
 
 	// 空（セグメントも、シンボルもない） 
 	HUFILE z;
-	init(&z, HUKIND_OBJ, "0010");
+	init(&z, HUKIND_OBJ);
 	CHECK(save(&z, &bin, &err));
 	CHECK_EQ(bin.size(), 0x40);
 	CHECK(load(bin.data(), bin.size(), &g, &err));
@@ -171,10 +173,6 @@ static void testSaveErrors(void)
 	MakeObj(&f);
 	f.segments[1].data.push_back(1);
 	CHECK(!save(&f, &bin, &err));
-
-	MakeObj(&f);
-	f.version = "11";
-	CHECK(!save(&f, &bin, nullptr));
 
 	MakeObj(&f);
 	f.publics[0].name = std::string("a\0b", 3);
@@ -210,7 +208,7 @@ static void testLoadErrors(void)
 	std::vector<u8> b = good;
 	b[0] = 'X';
 	CHECK(!load(b.data(), b.size(), &g, &err));
-	b = good; b[5] = 'x';
+	b = good; b[5] = '2';
 	CHECK(!load(b.data(), b.size(), &g, &err));
 	// 数が大きすぎる 
 	b = good; Put32(&b, 0x0C, 0xFFFFFFFFu);
@@ -415,7 +413,7 @@ static void testSamples(void)
 		fclose(fp);
 		int members = 0, ok = 0, skip = 0;
 		for (size_t off = 0; off + 9 <= bin.size(); off++) {
-			if (memcmp(&bin[off], "HuOBJ00", 7) != 0) {
+			if (memcmp(&bin[off], "HuOBJ001", 8) != 0) {
 				continue;
 			}
 			HUFILE f;

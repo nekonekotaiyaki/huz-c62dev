@@ -11,7 +11,7 @@ namespace hufile {
 
 // ヘッダの位置
 #define	HDR_MAGIC			(0x00)
-#define	HDR_STAMP			(0x09)
+#define	HDR_STAMP			(0x08)
 #define	HDR_SEG_COUNT		(0x0C)
 #define	HDR_PUB_COUNT		(0x10)
 #define	HDR_PUB_OFFSET		(0x14)
@@ -118,16 +118,12 @@ static bool SplitStrings(const u8 *p, u32 size, u32 count, std::vector<std::stri
 // Desc		: 空の HUFILE にする
 // Param	: 格納先
 //			: 種類
-//			: バージョン（"0010"、"0011"）
 // Return	: なし
 //--------------------------------------------------------------------------------------------------
-void init(HUFILE *file, HuKind kind, const char *version)
+void init(HUFILE *file, HuKind kind)
 {
 	file->kind = kind;
-	file->version = version;
-	file->stamp[0] = 0;
-	file->stamp[1] = 0;
-	file->stamp[2] = 0;
+	file->stamp = 0;
 	file->reserved = 0;
 	file->segments.clear();
 	file->publics.clear();
@@ -162,17 +158,12 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 	else {
 		return (SetError(err, "識別子が HuOBJ、HuEXE ではない"));
 	}
-	for (u32 i = 5; i < 9; i++) {
-		if ((data[i] < '0') || (data[i] > '9')) {
-			return (SetError(err, "識別子のバージョンが数字ではない"));
-		}
+	if (memcmp(data + 5, "001", 3) != 0) {
+		return (SetError(err, "識別子の後ろ3文字が 001 ではない"));
 	}
 
-	init(file, kind, "");
-	file->version.assign((const char *)(data + 5), 4);
-	file->stamp[0] = data[HDR_STAMP];
-	file->stamp[1] = data[HDR_STAMP + 1];
-	file->stamp[2] = data[HDR_STAMP + 2];
+	init(file, kind);
+	file->stamp = GetBe32(data + HDR_STAMP);
 	file->reserved = GetBe32(data + HDR_RESERVED);
 
 	u32 segCount = GetBe32(data + HDR_SEG_COUNT);
@@ -293,14 +284,6 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 {
 	out->clear();
-	if (file->version.size() != 4) {
-		return (SetError(err, "バージョンは4桁の数字"));
-	}
-	for (u32 i = 0; i < 4; i++) {
-		if ((file->version[i] < '0') || (file->version[i] > '9')) {
-			return (SetError(err, "バージョンは4桁の数字"));
-		}
-	}
 	if (file->segments.size() > HUFILE_SEGMENT_MAX) {
 		return (SetError(err, "セグメント数が多すぎる"));
 	}
@@ -377,10 +360,8 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 	out->assign(pos, 0);
 	u8 *p = out->data();
 	memcpy(p + HDR_MAGIC, isExe ? "HuEXE" : "HuOBJ", 5);
-	memcpy(p + 5, file->version.c_str(), 4);
-	p[HDR_STAMP] = file->stamp[0];
-	p[HDR_STAMP + 1] = file->stamp[1];
-	p[HDR_STAMP + 2] = file->stamp[2];
+	memcpy(p + 5, "001", 3);
+	PutBe32(p + HDR_STAMP, file->stamp);
 	PutBe32(p + HDR_SEG_COUNT, segCount);
 	PutBe32(p + HDR_PUB_COUNT, (u32)file->publics.size());
 	PutBe32(p + HDR_PUB_OFFSET, pubOffset);
