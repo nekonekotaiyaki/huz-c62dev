@@ -189,6 +189,10 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 	cmd->outputPath.clear();
 	cmd->format = LKFORMAT_EX;
 	cmd->formatPath.clear();
+	cmd->map = false;
+	cmd->mapPath.clear();
+	cmd->sym = false;
+	cmd->symPath.clear();
 	cmd->inputs.clear();
 	initConfig(&cmd->config);
 	cmd->verbose = false;
@@ -280,6 +284,14 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 			// 出力形式（ファイル名は、スイッチにくっつける。なければ -o の名前）。最後の指定だけが有効 
 			cmd->format = (sw == 'B') ? LKFORMAT_BIN : ((sw == 'b') ? LKFORMAT_BX : ((sw == 'M') ? LKFORMAT_MOT : LKFORMAT_HEX));
 			cmd->formatPath = t->substr(2);
+			break;
+		case 'm':
+			cmd->map = true;
+			cmd->mapPath = t->substr(2);
+			break;
+		case 'y':
+			cmd->sym = true;
+			cmd->symPath = t->substr(2);
 			break;
 		default:
 			return (SetError(err, "unsupported switch: " + *t));

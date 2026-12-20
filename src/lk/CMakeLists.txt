@@ -5,6 +5,8 @@ add_library(c62dev_lk STATIC
 	linker.cpp
 	outfmt.h
 	outfmt.cpp
+	mapfile.h
+	mapfile.cpp
 )
 
 target_include_directories(c62dev_lk PUBLIC

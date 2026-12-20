@@ -575,8 +575,12 @@ void initConfig(LKCONFIG *config)
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
 bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *libs, const LKCONFIG *config,
-	HUFILE *out, std::string *err)
+	HUFILE *out, std::string *err, LKINFO *info)
 {
+	if (info != nullptr) {
+		info->modules.clear();
+		info->symbols.clear();
+	}
 	WORK w;
 	w.libs = libs;
 	for (size_t i = 0; i < objects->size(); i++) {
@@ -673,6 +677,48 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 				s.value = HUSYM_EXE_MAKE(addr);
 			}
 			out->publics.push_back(s);
+			if (info != nullptr) {
+				LKINFOSYMBOL is;
+				is.name = *n;
+				is.gp = g->offset;
+				is.value = g->offset ? s.value : addr;
+				is.address = addr;
+				is.file = (u32)sy->obj + 1;
+				info->symbols.push_back(is);
+			}
+		}
+	}
+	if (info != nullptr) {
+		for (size_t i = 0; i < w.objs.size(); i++) {
+			LKINFOMODULE m;
+			m.name = w.objs[i].name;
+			for (size_t k = 0; k < w.objs[i].file.segments.size(); k++) {
+				const HUSEGMENT *sg = &w.objs[i].file.segments[k];
+				if (sg->size == 0) {
+					continue;
+				}
+				LKINFOSEG is;
+				is.name = sg->name;
+				is.start = w.groups[w.objs[i].segGroup[k]].base + w.objs[i].segOffset[k];
+				is.size = sg->size;
+				is.end = is.start + sg->size - 1;
+				m.segments.push_back(is);
+			}
+			info->modules.push_back(m);
+		}
+		for (size_t g = 0; g < w.groups.size(); g++) {
+			for (int e = 0; e < 2; e++) {
+				u32 v;
+				int dummy;
+				LKINFOSYMBOL is;
+				is.name = std::string("_") + (e ? "E" : "S") + w.groups[g].name;
+				SpecialSymbol(&w, is.name, &v, &dummy);
+				is.value = v;
+				is.gp = w.groups[g].offset;			// 「値/アドレス/」の形。_S は実機で確認、_E は未確認（同じ形にした）
+				is.address = w.groups[g].offset ? (v - 0x8000) : v;
+				is.file = 1;
+				info->symbols.push_back(is);
+			}
 		}
 	}
 	return (true);

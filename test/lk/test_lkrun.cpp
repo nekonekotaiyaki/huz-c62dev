@@ -177,7 +177,7 @@ int main(void)
 	rc = Run({ (dir / "main.o").string() }, &o, &e);			// lib_fn が未定義 
 	CHECK_EQ(rc, 1);
 	CHECK(e.find("lib_fn") != std::string::npos);
-	rc = Run({ "-m", (dir / "main.o").string() }, &o, &e);
+	rc = Run({ "-r", (dir / "main.o").string() }, &o, &e);
 	CHECK_EQ(rc, 1);
 	CHECK(e.find("unsupported") != std::string::npos);
 	fs::remove(dir / "main.ex");
@@ -211,6 +211,25 @@ int main(void)
 		CHECK(fs::exists(dir / "main.hex"));
 	}
 
+	// -m、-y: 出力とは別に、出力名の拡張子を変えた名前（またはスイッチに付けた名前）で書く 
+	{
+		std::string exPath = (dir / "d.ex").string();
+		rc = Run({ "-o", exPath, "-m", "-y", (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
+		CHECK_EQ(rc, 0);
+		std::vector<u8> b;
+		CHECK(ReadFile(dir / "d.ex", &b));
+		CHECK(memcmp(b.data(), "HuEXE001", 8) == 0);
+		CHECK(ReadFile(dir / "d.map", &b));
+		CHECK(std::string(b.begin(), b.end()).find("### symbol table by value ###\r\n") != std::string::npos);
+		CHECK(std::string(b.begin(), b.end()).find("lib.A(") != std::string::npos);
+		CHECK(ReadFile(dir / "d.sym", &b));
+		CHECK(memcmp(b.data(), "HU01SYM\x1A", 8) == 0);
+		std::string mp = (dir / "z.txt").string();
+		rc = Run({ "-o", exPath, "-m" + mp, (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
+		CHECK_EQ(rc, 0);
+		CHECK(fs::exists(dir / "z.txt"));
+	}
+
 	// バナーと使い方 
 	{
 		FILE *f = tmpfile();
@@ -225,7 +244,7 @@ int main(void)
 		CHECK(t.find("HUZLK Version 0.1 (C)2026 Huz Project\nUsage: huzlk [options] file [file...]\n") == 0);
 		CHECK(t.find("\t-p segname,adr[,len]\tset segment start address\n") != std::string::npos);
 		CHECK(t.find("-B[file]\t\toutput bin file\n") != std::string::npos);
-		CHECK(t.find("-m[file]\t\toutput mapfile (not supported)") != std::string::npos);
+		CHECK(t.find("-m[file]\t\toutput mapfile") != std::string::npos);
 		CHECK(t.find("-o file\t\t\toutput file name\n") != std::string::npos);
 		CHECK(t.find("HUDSON") == std::string::npos);
 	}
