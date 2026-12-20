@@ -187,6 +187,30 @@ int main(void)
 	rc = Run({ (dir / "junk.bin").string() }, &o, &e);
 	CHECK(e.find("illegal object file") != std::string::npos);
 
+	// 出力形式: -B は、.ex の代わりに bin を書く（-o の名前、またはスイッチに付けた名前） 
+	{
+		std::string binPath = (dir / "o.bin").string();
+		rc = Run({ "-o", outPath, "-B", (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
+		CHECK_EQ(rc, 0);
+		std::vector<u8> b;
+		CHECK(ReadFile(outPath, &b));
+		CHECK_EQ(b.size(), 10);						// .ex ではなく、生データ（10バイト） 
+		rc = Run({ "-B" + binPath, (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
+		CHECK_EQ(rc, 0);
+		CHECK(ReadFile(binPath, &b));
+		CHECK_EQ(b.size(), 10);
+		std::string motPath = (dir / "o.mot").string();
+		rc = Run({ "-M" + motPath, (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
+		CHECK_EQ(rc, 0);
+		CHECK(ReadFile(motPath, &b));
+		CHECK_EQ(b[0], 'S');
+		CHECK_EQ(b[1], '2');
+		// 名前の指定がなければ、最初の入力の拡張子を変える 
+		rc = Run({ "-H", (dir / "main.o").string(), (dir / "lib.A").string() }, &o, &e);
+		CHECK_EQ(rc, 0);
+		CHECK(fs::exists(dir / "main.hex"));
+	}
+
 	// バナーと使い方 
 	{
 		FILE *f = tmpfile();
@@ -200,7 +224,8 @@ int main(void)
 		std::string t(buf);
 		CHECK(t.find("HUZLK Version 0.1 (C)2026 Huz Project\nUsage: huzlk [options] file [file...]\n") == 0);
 		CHECK(t.find("\t-p segname,adr[,len]\tset segment start address\n") != std::string::npos);
-		CHECK(t.find("-B[file]\t\toutput bin file (not supported)") != std::string::npos);
+		CHECK(t.find("-B[file]\t\toutput bin file\n") != std::string::npos);
+		CHECK(t.find("-m[file]\t\toutput mapfile (not supported)") != std::string::npos);
 		CHECK(t.find("-o file\t\t\toutput file name\n") != std::string::npos);
 		CHECK(t.find("HUDSON") == std::string::npos);
 	}
