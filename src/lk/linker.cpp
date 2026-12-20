@@ -27,7 +27,8 @@ struct GROUP {
 	std::string			name;
 	u32					flags;
 	bool				bss;
-	bool				gp;
+	bool				zero;			// zero クラス
+	bool				offset;			// offset クラス（gp 相対）
 	bool				placed;
 	u32					size;
 	u32					base;
@@ -81,12 +82,32 @@ static std::string Hex(u32 value)
 	return (buf);
 }
 //--------------------------------------------------------------------------------------------------
-// IsGpName
-// Desc		: gp 相対のセグメントか（名前で決める）
+// GpBase
+// Desc		: gp の値を求める。gdseg の先頭 + 0x8000。gdseg がなければ、offset クラスで一番低いセグメントの先頭 + 0x8000
+// Param	: 作業
+//			: 値の格納先
+// Return	: offset クラスのセグメントがあれば true
 //--------------------------------------------------------------------------------------------------
-static bool IsGpName(const std::string &name)
+static bool GpBase(const WORK *w, u32 *value)
 {
-	return ((name == "gdseg") || (name == "gbseg"));
+	bool found = false;
+	u32 low = 0;
+	for (size_t i = 0; i < w->groups.size(); i++) {
+		const GROUP *g = &w->groups[i];
+		if (!g->offset) {
+			continue;
+		}
+		if (g->name == "gdseg") {
+			*value = g->base + LK_GP_OFFSET;
+			return (true);
+		}
+		if (!found || (g->base < low)) {
+			low = g->base;
+			found = true;
+		}
+	}
+	*value = low + LK_GP_OFFSET;
+	return (found);
 }
 //--------------------------------------------------------------------------------------------------
 // AddObject
@@ -225,7 +246,8 @@ static bool BuildGroups(WORK *w, std::string *err)
 				g.name = seg->name;
 				g.flags = seg->flags;
 				g.bss = ((seg->flags & HUSEG_FLAG_BSS) != 0);
-				g.gp = IsGpName(seg->name);
+				g.zero = ((seg->flags & HUSEG_FLAG_ZERO) != 0);
+				g.offset = ((seg->flags & HUSEG_FLAG_OFFSET) != 0);
 				g.placed = false;
 				g.size = 0;
 				g.base = 0;
@@ -375,7 +397,7 @@ static bool SpecialSymbol(const WORK *w, const std::string &name, u32 *value, in
 	if (name[1] == 'E') {
 		v += g->size - 1;
 	}
-	if (g->gp) {
+	if (g->offset) {
 		v += LK_GP_OFFSET;
 	}
 	*value = v;
@@ -489,12 +511,20 @@ static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::st
 		p[3] = (u8)(value >> 24);
 		break;
 	case HUREL_KIND_DISP16: {
-		if ((tgt < 0) || !w->groups[tgt].gp) {
-			return (SetError(err, o->name + ": gp 相対（種類 0x05）の参照先が、gp 相対のセグメントではない: " + seg->name + "+" + Hex(r->pos)));
+		s32 off;
+		if ((tgt >= 0) && w->groups[tgt].zero) {
+			off = (s32)value;				// 0x0000〜0x7FFF と 0xFFFF8000〜0xFFFFFFFF だけが入る
 		}
-		s32 off = (s32)(value - w->groups[tgt].base) - (s32)LK_GP_OFFSET;
+		else if ((tgt >= 0) && w->groups[tgt].offset) {
+			u32 gp;
+			GpBase(w, &gp);
+			off = (s32)(value - gp);
+		}
+		else {
+			return (SetError(err, o->name + ": 16ビットのオフセット（種類 0x05）の参照先が、zero、offset クラスのセグメントではない: " + seg->name + "+" + Hex(r->pos)));
+		}
 		if ((off < -0x8000) || (off > 0x7FFF)) {
-			return (SetError(err, o->name + ": gp 相対の範囲（16ビット）を超えている: " + seg->name + "+" + Hex(r->pos)));
+			return (SetError(err, o->name + ": 16ビットの範囲（zero または gp 相対）を超えている: " + seg->name + "+" + Hex(r->pos)));
 		}
 		p[0] = (u8)off;
 		p[1] = (u8)((u32)off >> 8);
