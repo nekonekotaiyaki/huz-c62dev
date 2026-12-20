@@ -326,6 +326,9 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 		}
 	}
 	// 重なりの確認 
+	if (cfg->noOverlapCheck) {
+		return (true);
+	}
 	for (size_t a = 0; a < w->groups.size(); a++) {
 		for (size_t b = a + 1; b < w->groups.size(); b++) {
 			const GROUP *x = &w->groups[a];
@@ -528,6 +531,7 @@ void initConfig(LKCONFIG *config)
 {
 	config->base = LK_BASE_DEFAULT;
 	config->stamp = 0;
+	config->noOverlapCheck = false;
 	config->places.clear();
 }
 //--------------------------------------------------------------------------------------------------
