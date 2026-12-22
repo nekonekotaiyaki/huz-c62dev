@@ -373,6 +373,43 @@ static void testRelocs(void)
 	CHECK(encodeRelocs(&r, &back, &err));
 	CHECK(back == cmd);
 
+	// 先頭（位置0）の記録は、進める量なしで始まる
+	cmd = Bytes("80 00 1b 02 00 00 00 04 80 00 1b 02 00 06 00 00");
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK_EQ(r.size(), 2);
+	CHECK_EQ(r[0].pos, 0);
+	CHECK_EQ(r[1].pos, 4);
+	CHECK_EQ(r[1].value, 6);
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+
+	// 0x7FFF を超えて進めるときは、分ける
+	{
+		struct { u32 pos; const char *cmd; } gaps[] = {
+			{ 0x7FFF, "7f ff 80 00 1b 02 00 00 00 00" },
+			{ 0x8000, "7f ff 00 01 80 00 1b 02 00 00 00 00" },
+			{ 0xFFFE, "7f ff 7f ff 80 00 1b 02 00 00 00 00" },
+			{ 0x12345, "7f ff 7f ff 23 47 80 00 1b 02 00 00 00 00" },
+		};
+		for (size_t i = 0; i < sizeof(gaps) / sizeof(gaps[0]); i++) {
+			cmd = Bytes(gaps[i].cmd);
+			CHECK(decodeRelocs(&cmd, &r, &err));
+			CHECK_EQ(r.size(), 1);
+			CHECK_EQ(r[0].pos, gaps[i].pos);
+			CHECK(encodeRelocs(&r, &back, &err));
+			CHECK(back == cmd);
+		}
+	}
+
+	// 0x81 で、セグメント番号つき（オフセットが 0xFFFF を超える参照）
+	cmd = Bytes("00 02 81 00 17 07 00 01 23 44 00 00");
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK_EQ(r.size(), 1);
+	CHECK_EQ(r[0].seg, 7);
+	CHECK_EQ(r[0].value, 0x12344);
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+
 	// 記録なし
 	cmd = Bytes("00 00");
 	CHECK(decodeRelocs(&cmd, &r, &err));
@@ -396,7 +433,11 @@ static void testRelocs(void)
 	CHECK(!decodeRelocs(&cmd, &r, &err));
 	cmd = Bytes("00 00 00 00");						// 終端の後ろに続き
 	CHECK(!decodeRelocs(&cmd, &r, &err));
-	cmd = Bytes("00 02 81 00 1b 01 00 00 00 00 00");	// 絶対アドレスの先頭が 0 でない
+	cmd = Bytes("00 02 81 00 1b ff 00 00 00 01 00 00");	// 0x81 の外部シンボル
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("00 02 00 00");						// 進めた後に、記録がない
+	CHECK(!decodeRelocs(&cmd, &r, &err));
+	cmd = Bytes("80 00 1b 02 00 00 80 00 1b 02 00 00 00 00");	// 同じ位置に2つ
 	CHECK(!decodeRelocs(&cmd, &r, &err));
 
 	// 書き出しの入力エラー
@@ -405,10 +446,6 @@ static void testRelocs(void)
 	std::vector<HURELOC> two;
 	two.push_back(a); two.push_back(b);
 	CHECK(!encodeRelocs(&two, &back, &err));		// 位置が増えていない
-	two.clear();
-	a.pos = 0x10000;
-	two.push_back(a);
-	CHECK(!encodeRelocs(&two, &back, &err));		// 差が大きい
 	two.clear();
 	a.pos = 4; a.value = 0x10000;
 	two.push_back(a);
