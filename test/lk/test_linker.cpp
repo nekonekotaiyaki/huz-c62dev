@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lk/linker.h"
+#include "lk/outfmt.h"
 
 using namespace c62dev::hufile;
 using namespace c62dev::lk;
@@ -282,7 +283,7 @@ static void testGpSymbols(void)
 static void testLibrary(void)
 {
 	// A（main）が lib_x を呼び、lib の中の x.o が lib_y を呼ぶ。y.o は x.o の後ろに取り込まれる。
-	// z.o は誰も呼ばないので、取り込まれない。位置0のリロケーションは書けないので、各 cseg は nop（2バイト）から始める
+	// z.o は誰も呼ばないので、取り込まれない。各 cseg は nop（2バイト）から始める
 	HUFILE a, x, y, z;
 	init(&a, HUKIND_OBJ);
 	HUSEGMENT *cs = AddSeg(&a, "cseg", 1, 1, 6);
@@ -873,6 +874,87 @@ static void testFxccSamples(void)
 	printf("  TEST2A.O: zero、offset クラスをリンクできた\n");
 }
 
+// ROM の形: 先頭（位置0）の jr、アドレス空間の最後で終わるセグメント、64KB を超えた先のシンボル
+static void testRom(void)
+{
+	HUFILE o;
+	init(&o, HUKIND_OBJ);
+	HUSEGMENT *s = AddSeg(&o, "entry", 7, 1, 8);
+	SetHw(s, 0, 0xA800);
+	SetHw(s, 4, 0xA800);
+	std::vector<HURELOC> r;
+	r.push_back(Rel(0, HUREL_KIND_JAL26, 8, 0));
+	r.push_back(Rel(4, HUREL_KIND_JAL26, 8, 6));
+	SetRelocs(s, r);
+	AddSeg(&o, "rtext", 8, 1, 0x20);
+	s = AddSeg(&o, "font", 9, 2, 0x12348);
+	s = AddSeg(&o, "ptr", 11, 2, 8);
+	HURELOC far = { 0, HUREL_FLAG_ABS, HUREL_KIND_WORD32, 9, 0x12344 };
+	HURELOC abs = { 4, HUREL_FLAG_ABS, HUREL_KIND_WORD32, 0, 0x12344 };
+	r.clear();
+	r.push_back(far);
+	r.push_back(abs);
+	SetRelocs(s, r);
+	s = AddSeg(&o, "reset", 10, 1, 16);
+	SetHw(s, 0, 0xA800);
+	r.clear();
+	r.push_back(Rel(0, HUREL_KIND_JAL26, 7, 0));
+	SetRelocs(s, r);
+	HUSYMBOL y = { "last", 0x12344 };
+	y.attr = HUSYM_ATTR_WIDE;
+	y.seg = 9;
+	o.publics.push_back(y);
+
+	// 保存して読み直しても同じ（.o の 0xA2 は、2バイト目がセグメント番号）
+	std::vector<u8> bin;
+	std::string err;
+	HUFILE back;
+	CHECK(save(&o, &bin, &err));
+	CHECK(load(bin.data(), bin.size(), &back, &err));
+	CHECK(back.publics[0].attr == HUSYM_ATTR_WIDE);
+	CHECK_EQ(back.publics[0].seg, 9);
+	CHECK_EQ(back.publics[0].value, 0x12344);
+
+	LKOBJECT lo;
+	lo.name = "rom.o";
+	lo.file = back;
+	std::vector<LKOBJECT> objs;
+	objs.push_back(lo);
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	const struct { const char *name; u32 address; } places[] = {
+		{ "entry", 0xFFF00000u }, { "rtext", 0xFFF00100u }, { "font", 0xFFF10000u }, { "ptr", 0xFFF80000u }, { "reset", 0xFFFFFFF0u },
+	};
+	for (size_t i = 0; i < sizeof(places) / sizeof(places[0]); i++) {
+		LKPLACE p = LKPLACE();
+		p.segments.push_back(places[i].name);
+		p.address = places[i].address;
+		cfg.places.push_back(p);
+	}
+	HUFILE out;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	const HUSEGMENT *e = FindSeg(&out, "entry");
+	CHECK_EQ(Hw(e, 0), 0xA800);
+	CHECK_EQ(Hw(e, 2), 0x0100);				// 0xFFF00000 → 0xFFF00100
+	CHECK_EQ(Hw(e, 6), 0x0102);				// 0xFFF00004 → 0xFFF00106
+	const HUSEGMENT *v = FindSeg(&out, "reset");
+	CHECK_EQ(Hw(v, 0), 0xABF0);				// 0xFFFFFFF0 → 0xFFF00000（-0xFFFF0）
+	CHECK_EQ(Hw(v, 2), 0x0010);
+	const HUSEGMENT *p = FindSeg(&out, "ptr");
+	CHECK_EQ(Hw(p, 0) | (Hw(p, 2) << 16), 0xFFF22344u);
+	CHECK_EQ(Hw(p, 4) | (Hw(p, 6) << 16), 0x12344);
+	CHECK_EQ(out.publics[0].value, 0xFFF22344u);
+	CHECK_EQ(out.publics[0].seg, 0);
+
+	// bin は、ちょうど 1MB。隙間は 0xFF
+	std::vector<u8> rom;
+	CHECK(makeOutput(&out, LKFORMAT_BIN, &rom, &err));
+	CHECK_EQ(rom.size(), 0x100000);
+	CHECK_EQ(rom[0x80], 0xFF);
+	CHECK_EQ(rom[0xFFFF1], 0xAB);
+}
+
 int main(void)
 {
 	testBasic();
@@ -882,6 +964,7 @@ int main(void)
 	testSpecial();
 	testClasses();
 	testErrors();
+	testRom();
 	testBss();
 	testSamples();
 	testFxccSamples();

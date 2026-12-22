@@ -241,10 +241,11 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 			}
 			const u8 *e = data + pubOffset + pos;
 			if (e[0] == HUSYM_ATTR_WIDE) {
-				if ((pos + 6 > pubSize) || (e[1] != 0x00)) {
+				if ((pos + 6 > pubSize) || ((file->kind == HUKIND_EXE) != (e[1] == 0x00))) {
 					return (SetError(err, "公開シンボル " + sym.name + " の 0xA2 の形が違う"));
 				}
 				sym.attr = HUSYM_ATTR_WIDE;
+				sym.seg = e[1];
 				sym.value = GetBe32(e + 2);
 				pos += 6;
 			}
@@ -430,7 +431,7 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 	for (size_t i = 0; i < file->publics.size(); i++) {
 		if (file->publics[i].attr == HUSYM_ATTR_WIDE) {
 			p[pubPos] = HUSYM_ATTR_WIDE;
-			p[pubPos + 1] = 0x00;
+			p[pubPos + 1] = file->publics[i].seg;
 			PutBe32(p + pubPos + 2, file->publics[i].value);
 			pubPos += 6;
 		}
@@ -481,6 +482,7 @@ bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::st
 	size_t size = cmd->size();
 	size_t i = 0;
 	u32 pos = 0;
+	bool moved = false;
 	if (size == 0) {
 		return (true);
 	}
@@ -488,19 +490,34 @@ bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::st
 		if (i + 2 > size) {
 			return (SetError(err, "コマンドデータが終端なしで終わっている"));
 		}
-		u32 delta = ((u32)p[i] << 8) | p[i + 1];
-		i += 2;
-		if (delta == 0) {
-			if (i != size) {
-				return (SetError(err, "コマンドデータの終端の後ろに、続きがある"));
+		if ((p[i] & 0x80) == 0) {
+			// 位置を進める量、または終端 
+			u32 delta = ((u32)p[i] << 8) | p[i + 1];
+			i += 2;
+			if (delta == 0) {
+				if (i != size) {
+					return (SetError(err, "コマンドデータの終端の後ろに、続きがある"));
+				}
+				if (moved) {
+					return (SetError(err, "位置を進めた後に、記録がない"));
+				}
+				return (true);
 			}
-			return (true);
+			if ((u64)pos + delta > 0xFFFFFFFFull) {
+				return (SetError(err, "位置が32ビットを超えている"));
+			}
+			pos += delta;
+			moved = true;
+			continue;
 		}
+		if (!moved && !out->empty()) {
+			return (SetError(err, "同じ位置に、記録が2つある"));
+		}
+		moved = false;
 		if (i + 3 > size) {
 			return (SetError(err, "コマンドデータの記録が途中で終わっている"));
 		}
 		HURELOC r;
-		pos += delta;
 		r.pos = pos;
 		r.flag = p[i];
 		r.kind = (u16)(((u32)p[i + 1] << 8) | p[i + 2]);
@@ -517,10 +534,10 @@ bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::st
 			if (i + 5 > size) {
 				return (SetError(err, "コマンドデータの記録が途中で終わっている"));
 			}
-			if (p[i] != 0) {
-				return (SetError(err, "絶対アドレスの記録の先頭が 0 ではない"));
+			if (p[i] == HUREL_SEG_EXTERN) {
+				return (SetError(err, "未対応の記録（フラグ 0x81 の外部シンボル）"));
 			}
-			r.seg = 0;
+			r.seg = p[i];
 			r.value = GetBe32(p + i + 1);
 			i += 5;
 		}
@@ -559,16 +576,17 @@ bool encodeRelocs(const std::vector<HURELOC> *relocs, std::vector<u8> *out, std:
 	u32 pos = 0;
 	for (size_t n = 0; n < relocs->size(); n++) {
 		const HURELOC *r = &(*relocs)[n];
-		if (r->pos <= pos) {
+		if ((n != 0) && (r->pos <= pos)) {
 			return (SetError(err, "位置が増えていない"));
 		}
 		u32 delta = r->pos - pos;
-		if (delta > 0xFFFF) {
-			return (SetError(err, "位置の差が 0xFFFF を超えている"));
-		}
 		pos = r->pos;
-		out->push_back((u8)(delta >> 8));
-		out->push_back((u8)delta);
+		while (delta != 0) {
+			u32 step = (delta > HUREL_ADVANCE_MAX) ? HUREL_ADVANCE_MAX : delta;
+			out->push_back((u8)(step >> 8));
+			out->push_back((u8)step);
+			delta -= step;
+		}
 		out->push_back(r->flag);
 		out->push_back((u8)(r->kind >> 8));
 		out->push_back((u8)r->kind);
@@ -581,7 +599,10 @@ bool encodeRelocs(const std::vector<HURELOC> *relocs, std::vector<u8> *out, std:
 			out->push_back((u8)r->value);
 		}
 		else if (r->flag == HUREL_FLAG_ABS) {
-			out->push_back(0);
+			if (r->seg == HUREL_SEG_EXTERN) {
+				return (SetError(err, "未対応の記録（フラグ 0x81 の外部シンボル）"));
+			}
+			out->push_back(r->seg);
 			out->push_back((u8)(r->value >> 24));
 			out->push_back((u8)(r->value >> 16));
 			out->push_back((u8)(r->value >> 8));

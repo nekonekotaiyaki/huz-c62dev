@@ -136,10 +136,11 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 	int index = (int)w->objs.size();
 	for (size_t i = 0; i < o.file.publics.size(); i++) {
 		const HUSYMBOL *p = &o.file.publics[i];
-		if ((p->value >> 24) != HUSYM_ATTR) {
-			return (SetError(err, name + ": symbol " + p->name + " has illegal attribute (not 0xA0)"));
+		bool wide = (p->attr == HUSYM_ATTR_WIDE);		// オフセットが 0xFFFF を超えるもの 
+		if (!wide && ((p->attr != HUSYM_ATTR) || ((p->value >> 24) != HUSYM_ATTR))) {
+			return (SetError(err, name + ": symbol " + p->name + " has illegal attribute (not 0xA0 or 0xA2)"));
 		}
-		u32 id = HUSYM_OBJ_SEG(p->value);
+		u32 id = wide ? p->seg : HUSYM_OBJ_SEG(p->value);
 		std::map<u32, int>::const_iterator it = o.idToSeg.find(id);
 		if (it == o.idToSeg.end()) {
 			return (SetError(err, name + ": symbol " + p->name + " refers to unknown segment id: " + Hex(id)));
@@ -150,7 +151,7 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 		SYMBOL s;
 		s.obj = index;
 		s.seg = it->second;
-		s.offset = HUSYM_OBJ_OFF(p->value);
+		s.offset = wide ? p->value : HUSYM_OBJ_OFF(p->value);
 		w->symbols[p->name] = s;
 	}
 	w->objs.push_back(o);
@@ -418,7 +419,7 @@ static bool SpecialSymbol(const WORK *w, const std::string &name, u32 *value, in
 static bool Target(const WORK *w, int objIndex, const HURELOC *r, u32 *value, int *group, std::string *err)
 {
 	const LINKOBJ *o = &w->objs[objIndex];
-	if (r->flag == HUREL_FLAG_ABS) {
+	if ((r->flag == HUREL_FLAG_ABS) && (r->seg == 0)) {
 		*value = r->value;
 		*group = -1;
 		return (true);
