@@ -70,5 +70,28 @@ target_link_libraries(test_lkrun PRIVATE
 
 add_test(NAME test_lkrun COMMAND test_lkrun)
 
+add_executable(test_db
+	db/test_db.cpp
+)
+
+target_link_libraries(test_db PRIVATE
+	c62dev_db
+)
+
+add_test(NAME test_db COMMAND test_db)
+
+# huz との通信路
+find_package(Threads REQUIRED)
+add_executable(test_huzlink
+	db/test_huzlink.cpp
+)
+
+target_link_libraries(test_huzlink PRIVATE
+	c62dev_db
+	Threads::Threads
+)
+
+add_test(NAME test_huzlink COMMAND test_huzlink)
+
 # tools/test.sh が、このターゲットだけをビルドする。テストを足したら、ここに加える
-add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun)
+add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink)
