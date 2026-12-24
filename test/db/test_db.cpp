@@ -3,9 +3,11 @@
 // Desc		: huzdb の、ボードへの命令とコマンドのテスト。通信路と ROM のモニタは、にせもの
 //--------------------------------------------------------------------------------------------------
 #include "db/command.h"
+#include "db/symbol.h"
 #include "db/target.h"
 #include <stdio.h>
 #include <string.h>
+#include <cstddef>
 #include <deque>
 #include <map>
 #include <string>
@@ -364,12 +366,189 @@ static void testRun(void)
 	CHECK_EQ(b.early, 0);
 }
 
+// テスト用のファイルを作る
+static void WriteFile(const char *path, const std::vector<u8> *data)
+{
+	FILE *fp = fopen(path, "wb");
+	CHECK(fp != nullptr);
+	if (fp != nullptr) {
+		fwrite(data->data(), 1, data->size(), fp);
+		fclose(fp);
+	}
+}
+
+static void AddSegment(c62dev::hufile::HUFILE *ex, const char *name, u32 flags, u32 address, u32 size)
+{
+	c62dev::hufile::HUSEGMENT s;
+	s.name = name;
+	s.flags = flags | HUSEG_FLAG_EXE;
+	s.address = address;
+	s.kind = HUSEG_KIND_MAKE(ex->segments.size() + 1);
+	s.extra = 0;
+	s.size = size;
+	if ((flags & HUSEG_FLAG_BSS) == 0) {
+		for (u32 i = 0; i < size; i++) {
+			s.data.push_back((u8)(address + i + 1));
+		}
+	}
+	ex->segments.push_back(s);
+}
+
+static void AddSymbol(c62dev::hufile::HUFILE *ex, const char *name, u8 attr, u32 value, u32 address)
+{
+	c62dev::hufile::HUSYMBOL s;
+	s.name = name;
+	s.attr = attr;
+	s.value = value;
+	s.address = address;
+	ex->publics.push_back(s);
+}
+
+static void testWildcard(void)
+{
+	CHECK(matchWildcard("*", ""));
+	CHECK(matchWildcard("main", "main"));
+	CHECK(!matchWildcard("main", "main2"));
+	CHECK(!matchWildcard("main2", "main"));
+	CHECK(matchWildcard("pio_*", "pio_putstr"));
+	CHECK(matchWildcard("*str", "pio_putstr"));
+	CHECK(matchWildcard("*s*r*", "pio_putstr"));
+	CHECK(!matchWildcard("*x", "main"));
+	CHECK(matchWildcard("ma?n", "main"));
+	CHECK(!matchWildcard("main?", "main"));
+	CHECK(matchWildcard("v[0..9]", "v5"));
+	CHECK(!matchWildcard("v[0..9]", "va"));
+	CHECK(matchWildcard("v[0..9a..f]x", "vcx"));
+	CHECK(!matchWildcard("v[0..9]", "v"));
+}
+
+static void testLoad(void)
+{
+	FakeBoard b;
+	Target t(&b);
+	const char *path = "test_db.tmp";
+	const std::string file(path);
+	bool failed = false;
+
+	CHECK(Run(&b, &t, "p", &failed) == "No symbol table\n");
+	CHECK(failed);
+	CHECK(Run(&b, &t, "rg", &failed) == "undefined symbol [main]\n");
+	CHECK(failed);
+
+	// スタートアップなし
+	c62dev::hufile::HUFILE ex;
+	std::vector<u8> bin;
+	std::string err;
+	c62dev::hufile::init(&ex, c62dev::hufile::HUKIND_EXE);
+	AddSegment(&ex, "cseg", HUSEG_FLAG_TEXT, 0x8000, 0x20);
+	AddSegment(&ex, "bseg", HUSEG_FLAG_BSS, 0x8020, 0x10);
+	AddSymbol(&ex, "main", HUSYM_ATTR, HUSYM_EXE_MAKE(0x8004), 0);
+	AddSymbol(&ex, "add", HUSYM_ATTR, HUSYM_EXE_MAKE(0x8010), 0);
+	AddSymbol(&ex, "far_a", HUSYM_ATTR_WIDE, 0x01234568, 0);
+	AddSymbol(&ex, "near_a", HUSYM_ATTR_GP, 0xFFFF8000u, 0x8020);
+	CHECK(c62dev::hufile::save(&ex, &bin, &err));
+	WriteFile(path, &bin);
+	b.mem[0x801F] = 0xEE;
+	b.mem[0x8020] = 0xEE;
+	b.mem[0x802F] = 0xEE;
+	b.mem[0x8030] = 0xEE;
+	CHECK(Run(&b, &t, "y " + file, &failed) == "Loading [cseg](start 8000,length 20)\nClear [bseg](start 8020,length 10)\n");
+	CHECK(!failed);
+	CHECK((b.mem[0x8000] == 0x01) && (b.mem[0x801F] == 0x20));
+	CHECK((b.mem[0x8020] == 0) && (b.mem[0x802F] == 0) && (b.mem[0x8030] == 0xEE));
+
+	// 一覧とアドレス。16進数として読める名前は、「.」を付ける
+	CHECK(Run(&b, &t, "p") == "00008010 : add\n01234568 : far_a\n00008004 : main\n00008020 : near_a\n");
+	CHECK(Run(&b, &t, "p *_a") == "01234568 : far_a\n00008020 : near_a\n");
+	CHECK(Run(&b, &t, "p zzz", &failed) == "no match\n");
+	CHECK(failed);
+	CHECK(Run(&b, &t, "d main l1").find("00008004 : 05") == 0);
+	CHECK(Run(&b, &t, "d .main main").find("00008004 : 05") == 0);
+	CHECK(Run(&b, &t, "d .add l1").find("00008010 : ") == 0);
+	CHECK(Run(&b, &t, "d add l1").find("00000ADD : ") == 0);
+	CHECK(Run(&b, &t, "d nothing", &failed) == "undefined symbol [nothing]\n");
+	CHECK(failed);
+
+	// y のあとの g は、main から動く。sp も決まる
+	CHECK_EQ(b.word(0xA4), 0x8004);
+	CHECK_EQ(b.word(3 * 4), 0x7E00);
+	b.stopAfter = 3;
+	b.stopStatus = 0x01;
+	CHECK(Run(&b, &t, "g", &failed) == "key break\npc  = 00008004\n");
+	CHECK(!failed);
+	memset(b.ctx, 0, sizeof(b.ctx));
+
+	// main から実行。sp も決まる。アドレスを指定したときは、sp は変えない
+	b.stopAfter = 3;
+	b.stopStatus = 0x01;
+	CHECK(Run(&b, &t, "rg", &failed) == "key break\npc  = 00008004\n");
+	CHECK(!failed);
+	CHECK_EQ(b.word(3 * 4), 0x7E00);
+	b.ctx[3 * 4] = 0x44;
+	b.stopAfter = 3;
+	CHECK(Run(&b, &t, "rg .add") == "key break\npc  = 00008010\n");
+	CHECK_EQ(b.word(3 * 4), 0x7E44);
+
+	// スタートアップあり。y@ は、メモリを変えない。r は、シンボルを変えない
+	AddSymbol(&ex, "__start", HUSYM_ATTR, HUSYM_EXE_MAKE(0x8000), 0);
+	CHECK(c62dev::hufile::save(&ex, &bin, &err));
+	WriteFile(path, &bin);
+	b.mem[0x8000] = 0x77;
+	Run(&b, &t, "r " + file);
+	CHECK_EQ(b.mem[0x8000], 0x01);
+	CHECK_EQ(b.word(0xA4), 0x8010);
+	CHECK(Run(&b, &t, "p __start") == "no match\n");
+	b.mem[0x8000] = 0x77;
+	CHECK(Run(&b, &t, "y@ " + file).empty());
+	CHECK_EQ(b.mem[0x8000], 0x77);
+	b.stopAfter = 3;
+	CHECK(Run(&b, &t, "rg") == "key break\npc  = 00008000\n");
+	CHECK_EQ(b.word(3 * 4), 0x7E44);
+
+	// シンボルファイル
+	std::vector<u8> sym = { 'H', 'U', '0', '1', 'S', 'Y', 'M', 0x1A, 0, 0, 0, 0, 0, 0, 0, 0, 7, 0x34, 0x12, 0, 0, 1, 'a', 'b', 0 };
+	WriteFile(path, &sym);
+	Run(&b, &t, "y@ " + file, &failed);
+	CHECK(!failed);
+	CHECK(Run(&b, &t, "p") == "00001234 : ab\n");
+	Run(&b, &t, "y " + file, &failed);			// プログラムではない
+	CHECK(failed);
+	for (size_t n = 0; n < sym.size(); n++) {	// 途中で切れている
+		std::vector<u8> cut(sym.begin(), sym.begin() + (std::ptrdiff_t)n);
+		WriteFile(path, &cut);
+		Run(&b, &t, "y@ " + file, &failed);
+		CHECK(failed);
+	}
+	CHECK(Run(&b, &t, "p") == "00001234 : ab\n");
+
+	// おかしなファイルは、何も書かない
+	ex.segments[1].address = 0xFFFFFFF8u;
+	CHECK(c62dev::hufile::save(&ex, &bin, &err));
+	WriteFile(path, &bin);
+	b.log.clear();
+	Run(&b, &t, "y " + file, &failed);
+	CHECK(failed);
+	c62dev::hufile::init(&ex, c62dev::hufile::HUKIND_OBJ);
+	CHECK(c62dev::hufile::save(&ex, &bin, &err));
+	WriteFile(path, &bin);
+	Run(&b, &t, "y " + file, &failed);
+	CHECK(failed);
+	CHECK(b.log.empty());
+	remove(path);
+	CHECK(Run(&b, &t, "y no_such_file") == "no_such_file: No such file or directory\n");
+	Run(&b, &t, "y", &failed);
+	CHECK(failed);
+	CHECK_EQ(b.early, 0);
+}
+
 int main(void)
 {
 	testNumber();
 	testTarget();
 	testDump();
 	testRun();
+	testWildcard();
+	testLoad();
 	Run(nullptr, nullptr, "");
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail == 0 ? 0 : 1);

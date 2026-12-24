@@ -20,6 +20,7 @@
 
 #define	TARGET_CTX_SIZE			(0xA8)
 #define	TARGET_REG_COUNT		(32)
+#define	TARGET_REG_SP			(3)
 #define	TARGET_STATUS_KEYBREAK	(0x01)
 
 namespace c62dev {
@@ -44,8 +45,11 @@ public:
 	bool readRegs(TARGETREGS *regs);
 	bool stop();
 
-	// 実行する。resume は、止まった所から続ける
-	bool run(u32 address);
+	// 次の resume で、address から動くようにする（まだ動かさない）。sp が nullptr でなければ、スタックポインタも変える
+	bool prepare(u32 address, const u32 *sp = nullptr);
+
+	// 実行する。sp が nullptr でなければ、スタックポインタも変える。resume は、止まった所から続ける
+	bool run(u32 address, const u32 *sp = nullptr);
 	bool resume();
 
 	// 動いているプログラムが止まるのを、最大 timeout ミリ秒待つ。止まったら、*status に理由。まだなら *status は 0

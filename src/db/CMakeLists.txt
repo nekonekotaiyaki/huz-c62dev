@@ -4,6 +4,8 @@ add_library(c62dev_db STATIC
 	link.h
 	huzlink.h
 	huzlink.cpp
+	symbol.h
+	symbol.cpp
 	target.h
 	target.cpp
 	command.h
@@ -13,6 +15,10 @@ add_library(c62dev_db STATIC
 target_include_directories(c62dev_db PUBLIC
 	${CMAKE_SOURCE_DIR}/src
 	${CMAKE_SOURCE_DIR}/src/db
+)
+
+target_link_libraries(c62dev_db PUBLIC
+	c62dev_hufile
 )
 
 if(WIN32)

@@ -183,12 +183,13 @@ bool Target::stop()
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
-// run
-// Desc		: 指定したアドレスから実行する
+// prepare
+// Desc		: 次に再開したとき、指定したアドレスから動くようにする
 // Param	: アドレス
+//			: スタックポインタ。変えないなら nullptr
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-bool Target::run(u32 address)
+bool Target::prepare(u32 address, const u32 *sp)
 {
 	u8 ctx[TARGET_CTX_SIZE];
 	if (!stop() || !SendCommand(CMD_CTX_READ) || !Recv(ctx, sizeof(ctx)) || !SendCommand(CMD_BEFORE_RUN)) {
@@ -196,13 +197,27 @@ bool Target::run(u32 address)
 	}
 	PutWord(ctx + CTX_PC, address);
 	PutWord(ctx + CTX_PSW, RUN_PSW);
+	if (sp != nullptr) {
+		PutWord(ctx + TARGET_REG_SP * 4, *sp);
+	}
 	if (!SendCommand(CMD_CTX_WRITE)) {
 		return (false);
 	}
 	if (!mLink->send(ctx, sizeof(ctx))) {
 		return (Fail("connection closed"));
 	}
-	return (resume());
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// run
+// Desc		: 指定したアドレスから実行する
+// Param	: アドレス
+//			: スタックポインタ。変えないなら nullptr
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::run(u32 address, const u32 *sp)
+{
+	return (prepare(address, sp) && resume());
 }
 //--------------------------------------------------------------------------------------------------
 // resume

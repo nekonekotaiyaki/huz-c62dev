@@ -8,7 +8,10 @@
 #include <signal.h>
 #include <stdlib.h>
 #include <string.h>
+#include <fstream>
 #include <iostream>
+#include <string>
+#include <vector>
 
 using namespace c62dev::db;
 
@@ -31,22 +34,40 @@ static void OnInterrupt(int)
 //--------------------------------------------------------------------------------------------------
 static void PrintUsage()
 {
-	fprintf(stderr, "Usage: huzdb [options]\n");
-	fprintf(stderr, "\t-p port\t\thuz debugger port (default %d)\n", HUZLINK_PORT_DEFAULT);
-	fprintf(stderr, "\t-c commands\texecute commands and quit\n");
+	fprintf(stderr, "Usage: huzdb [options] [@command_file] [\"command\"...]\n");
+	fprintf(stderr, "\t-p port   huz debugger port (default %d)\n", HUZLINK_PORT_DEFAULT);
+}
+//--------------------------------------------------------------------------------------------------
+// ReadCommandFile
+// Desc		: コマンドファイルを読む
+// Param	: パス
+//			: 行の格納先（後ろに足す）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool ReadCommandFile(const char *path, std::vector<std::string> *lines)
+{
+	std::ifstream f(path);
+	if (!f) {
+		fprintf(stderr, "huzdb: %s: No such file or directory\n", path);
+		return (false);
+	}
+	std::string line;
+	while (std::getline(f, line)) {
+		lines->push_back(line);
+	}
+	return (true);
 }
 //--------------------------------------------------------------------------------------------------
 // main
-// Desc		: エントリー
+// Desc		: エントリー。引数のコマンドを実行してから、キーボードのコマンドを待つ（FXDB と同じ）
 // Param	: 引数の数
 //			: 引数
-// Return	: 終了コード。-c のコマンドが失敗したら 1
+// Return	: 終了コード。引数のコマンドのどれかが失敗したら 1
 //--------------------------------------------------------------------------------------------------
 int main(int argc, char **argv)
 {
 	u32 port = HUZLINK_PORT_DEFAULT;
-	bool once = false;
-	std::string commands;
+	std::vector<std::string> commands;
 	for (int i = 1; i < argc; i++) {
 		if ((strcmp(argv[i], "-p") == 0) && (i + 1 < argc)) {
 			char *end;
@@ -57,13 +78,17 @@ int main(int argc, char **argv)
 			}
 			port = (u32)v;
 		}
-		else if ((strcmp(argv[i], "-c") == 0) && (i + 1 < argc)) {
-			once = true;
-			commands = argv[++i];
-		}
-		else {
+		else if (argv[i][0] == '-') {
 			PrintUsage();
 			return (1);
+		}
+		else if (argv[i][0] == '@') {
+			if (!ReadCommandFile(argv[i] + 1, &commands)) {
+				return (1);
+			}
+		}
+		else {
+			commands.push_back(argv[i]);
 		}
 	}
 
@@ -77,13 +102,19 @@ int main(int argc, char **argv)
 	Command command(&target, stdout);
 	signal(SIGINT, OnInterrupt);
 
-	if (once) {
-		bool ok = !command.execute(commands) || !command.failed();
-		command.execute("q");
-		return (ok ? 0 : 1);
-	}
-
 	printf("HUZDB Version %d.%d %s\n", HUZDB_VERSION_MAJOR, HUZDB_VERSION_MINOR, HUZDB_COPYRIGHT);
+
+	int result = 0;
+	for (const auto &c : commands) {
+		bool isContinue = command.execute(c);
+		fflush(stdout);
+		if (command.failed()) {
+			result = 1;
+		}
+		if (!isContinue) {
+			return (result);
+		}
+	}
 	for (;;) {
 		printf("-");
 		fflush(stdout);
@@ -104,5 +135,5 @@ int main(int argc, char **argv)
 		}
 		fflush(stdout);
 	}
-	return (0);
+	return (result);
 }

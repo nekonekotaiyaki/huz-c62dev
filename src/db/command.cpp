@@ -10,11 +10,16 @@
 #define	DUMP_LINE			(16)
 #define	DUMP_CHUNK			(0x1000)		// 1回に読む量。CTRL+C で、途中で止められるように分ける
 #define	WAIT_STEP			(100)
+#define	SYMBOL_START		"__start"
+#define	SYMBOL_MAIN			"main"
 
 namespace c62dev {
 namespace db {
 
 static volatile sig_atomic_t sInterrupt = 0;
+
+// main から始めるときの sp（ゼロページの終わり）
+static const u32 sMainSp = 0x7E00;
 
 //--------------------------------------------------------------------------------------------------
 // Split
@@ -39,6 +44,35 @@ static std::vector<std::string> Split(const std::string &text)
 		i = e;
 	}
 	return (out);
+}
+//--------------------------------------------------------------------------------------------------
+// ReadFile
+// Desc		: ファイルを全部読む
+// Param	: パス
+//			: 格納先
+//			: エラーメッセージの格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool ReadFile(const std::string &path, std::vector<u8> *data, std::string *err)
+{
+	FILE *fp = fopen(path.c_str(), "rb");
+	if (fp == nullptr) {
+		*err = path + ": No such file or directory";
+		return (false);
+	}
+	data->clear();
+	u8 buf[16384];
+	size_t n;
+	while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
+		data->insert(data->end(), buf, buf + n);
+	}
+	bool bad = (ferror(fp) != 0);
+	fclose(fp);
+	if (bad) {
+		*err = path + ": read error";
+		return (false);
+	}
+	return (true);
 }
 //--------------------------------------------------------------------------------------------------
 // parseNumber
@@ -193,6 +227,18 @@ bool Command::ExecuteOne(const std::string &text)
 	else if (name == "dw") {
 		Dump(4, &args);
 	}
+	else if (name == "y") {
+		ReadProgram(true, true, &args);
+	}
+	else if (name == "y@") {
+		ReadProgram(false, true, &args);
+	}
+	else if (name == "r") {
+		ReadProgram(true, false, &args);
+	}
+	else if (name == "p") {
+		PrintSymbols(&args);
+	}
 	else if (name == "r@") {
 		ReadBinary(&args);
 	}
@@ -222,6 +268,26 @@ bool Command::ExecuteOne(const std::string &text)
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
+// ParseAddress
+// Desc		: アドレスを読む。数値かシンボル。読めなければ、エラーを表示する
+// Param	: 文字列
+//			: 格納先
+// Return	: 読めたら true
+//--------------------------------------------------------------------------------------------------
+bool Command::ParseAddress(const std::string &text, u32 *address)
+{
+	bool isSymbol = (text.size() > 1) && (text[0] == '.');
+	if (!isSymbol && parseNumber(text, address)) {
+		return (true);
+	}
+	std::string name = isSymbol ? text.substr(1) : text;
+	if (mSymbols.find(name, address)) {
+		return (true);
+	}
+	Error("undefined symbol [" + name + "]");
+	return (false);
+}
+//--------------------------------------------------------------------------------------------------
 // Dump
 // Desc		: メモリを表示する
 // Param	: 1つの大きさ（1、2、4）
@@ -234,17 +300,21 @@ void Command::Dump(u32 unit, const std::vector<std::string> *args)
 	u64 size = DUMP_DEFAULT_SIZE;
 	bool ok = (args->size() <= 2);
 	if (ok && (args->size() >= 1)) {
-		ok = parseNumber((*args)[0], &start);
+		if (!ParseAddress((*args)[0], &start)) {
+			return;
+		}
 	}
 	if (ok && (args->size() == 2)) {
 		const std::string &a = (*args)[1];
 		u32 v = 0;
-		if ((a[0] == 'l') || (a[0] == 'L')) {
-			ok = parseNumber(a.substr(1), &v);
+		if (((a[0] == 'l') || (a[0] == 'L')) && parseNumber(a.substr(1), &v)) {
 			size = v;
 		}
 		else {
-			ok = parseNumber(a, &v) && (v >= start);
+			if (!ParseAddress(a, &v)) {
+				return;
+			}
+			ok = (v >= start);
 			size = (u64)v - start + 1;
 		}
 	}
@@ -298,6 +368,93 @@ void Command::Dump(u32 unit, const std::vector<std::string> *args)
 	}
 }
 //--------------------------------------------------------------------------------------------------
+// FindEntry
+// Desc		: プログラムの先頭を探す。__start、なければ main
+// Param	: アドレスの格納先
+//			: sp の格納先。変えなくてよければ nullptr が入る
+// Return	: あれば true
+//--------------------------------------------------------------------------------------------------
+bool Command::FindEntry(u32 *address, const u32 **sp) const
+{
+	*sp = nullptr;
+	if (mSymbols.find(SYMBOL_START, address)) {
+		return (true);
+	}
+	// スタートアップをリンクしていないプログラム 
+	*sp = &sMainSp;
+	return (mSymbols.find(SYMBOL_MAIN, address));
+}
+//--------------------------------------------------------------------------------------------------
+// ReadProgram
+// Desc		: .ex を読み込む。シンボルだけのときは、シンボルファイルでもよい
+// Param	: プログラムを、メモリに読み込むか
+//			: シンボルを読み込むか
+//			: パラメータ
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::ReadProgram(bool isProgram, bool isSymbol, const std::vector<std::string> *args)
+{
+	if (args->size() != 1) {
+		Error("Bad parameter");
+		return;
+	}
+	const std::string &path = (*args)[0];
+	std::vector<u8> data;
+	std::string err;
+	if (!ReadFile(path, &data, &err)) {
+		Error(err);
+		return;
+	}
+	if (!isProgram && isSymbolFile(&data)) {
+		if (!mSymbols.loadSymbolFile(&data)) {
+			Error(path + ": broken symbol file");
+		}
+		return;
+	}
+	hufile::HUFILE ex;
+	if (!hufile::load(data.data(), data.size(), &ex, &err)) {
+		Error(path + ": " + err);
+		return;
+	}
+	if (ex.kind != hufile::HUKIND_EXE) {
+		Error(path + ": not an .ex file");
+		return;
+	}
+	if (isProgram) {
+		// 途中で失敗しないように、先に全部確かめる 
+		for (const auto &s : ex.segments) {
+			if ((u64)s.address + s.size > 0x100000000ull) {
+				Error(path + ": illegal segment address");
+				return;
+			}
+		}
+		for (const auto &s : ex.segments) {
+			if (s.size == 0) {
+				continue;
+			}
+			bool isBss = ((s.flags & HUSEG_FLAG_BSS) != 0);
+			fprintf(mOut, "%s [%s](start %x,length %x)\n", isBss ? "Clear" : "Loading", s.name.c_str(), s.address, s.size);
+			std::vector<u8> zero(isBss ? s.size : 0);
+			const std::vector<u8> *src = isBss ? &zero : &s.data;
+			if (!mTarget->writeMemory(s.address, src->data(), (u32)src->size())) {
+				Error(mTarget->error());
+				return;
+			}
+		}
+	}
+	if (isSymbol) {
+		mSymbols.load(&ex);
+	}
+	if (isProgram && isSymbol) {
+		// 次の g で、先頭から動くようにする。先頭が分からなければ、そのまま 
+		u32 address;
+		const u32 *sp;
+		if (FindEntry(&address, &sp) && !mTarget->prepare(address, sp)) {
+			Error(mTarget->error());
+		}
+	}
+}
+//--------------------------------------------------------------------------------------------------
 // ReadBinary
 // Desc		: バイナリのファイルを、メモリに読み込む
 // Param	: パラメータ
@@ -306,26 +463,17 @@ void Command::Dump(u32 unit, const std::vector<std::string> *args)
 void Command::ReadBinary(const std::vector<std::string> *args)
 {
 	u32 address = 0;
-	if (args->empty() || (args->size() > 2) || ((args->size() == 2) && !parseNumber((*args)[1], &address))) {
+	if (args->empty() || (args->size() > 2)) {
 		Error("Bad parameter");
 		return;
 	}
-	const std::string &path = (*args)[0];
-	FILE *fp = fopen(path.c_str(), "rb");
-	if (fp == nullptr) {
-		Error(path + ": No such file or directory");
+	if ((args->size() == 2) && !ParseAddress((*args)[1], &address)) {
 		return;
 	}
 	std::vector<u8> data;
-	u8 buf[16384];
-	size_t n;
-	while ((n = fread(buf, 1, sizeof(buf), fp)) > 0) {
-		data.insert(data.end(), buf, buf + n);
-	}
-	bool bad = (ferror(fp) != 0);
-	fclose(fp);
-	if (bad) {
-		Error(path + ": read error");
+	std::string err;
+	if (!ReadFile((*args)[0], &data, &err)) {
+		Error(err);
 		return;
 	}
 	if ((u64)address + data.size() > 0x100000000ull) {
@@ -350,13 +498,26 @@ void Command::ReadBinary(const std::vector<std::string> *args)
 void Command::Go(bool isRun, const std::vector<std::string> *args)
 {
 	u32 address = 0;
-	if ((args->size() > 1) || (isRun && args->empty()) || (!args->empty() && !parseNumber((*args)[0], &address)) ||
-		((address & 1) != 0)) {
+	const u32 *sp = nullptr;
+	if (args->size() > 1) {
+		Error("Bad parameter");
+		return;
+	}
+	if (!args->empty()) {
+		if (!ParseAddress((*args)[0], &address)) {
+			return;
+		}
+	}
+	else if (isRun && !FindEntry(&address, &sp)) {
+		Error("undefined symbol [" SYMBOL_MAIN "]");
+		return;
+	}
+	if ((address & 1) != 0) {
 		Error("Bad parameter");
 		return;
 	}
 	takeInterrupt();
-	if (!(args->empty() ? mTarget->resume() : mTarget->run(address))) {
+	if (!((!isRun && args->empty()) ? mTarget->resume() : mTarget->run(address, sp))) {
 		Error(mTarget->error());
 		return;
 	}
@@ -389,6 +550,38 @@ void Command::Go(bool isRun, const std::vector<std::string> *args)
 		return;
 	}
 	fprintf(mOut, "pc  = %08X\n", regs.pc);
+}
+//--------------------------------------------------------------------------------------------------
+// PrintSymbols
+// Desc		: シンボルの一覧を表示する
+// Param	: パラメータ
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::PrintSymbols(const std::vector<std::string> *args)
+{
+	if (args->size() > 1) {
+		Error("Bad parameter");
+		return;
+	}
+	if (mSymbols.isEmpty()) {
+		Error("No symbol table");
+		return;
+	}
+	const char *pattern = args->empty() ? "*" : (*args)[0].c_str();
+	bool found = false;
+	takeInterrupt();
+	for (const auto &s : *mSymbols.symbols()) {
+		if (matchWildcard(pattern, s.first.c_str())) {
+			fprintf(mOut, "%08X : %s\n", s.second, s.first.c_str());
+			found = true;
+		}
+		if (takeInterrupt()) {
+			return;
+		}
+	}
+	if (!found) {
+		Error("no match");
+	}
 }
 //--------------------------------------------------------------------------------------------------
 // PrintRegs
