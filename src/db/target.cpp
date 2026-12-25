@@ -18,6 +18,12 @@
 #define	CTX_PC			(0xA4)
 #define	RUN_PSW			(0x1000)		// 割り込み禁止で始める
 
+// プログラムからのリクエスト
+#define	REQ_FIRST		(0x80)
+#define	REQ_PUTSTR		(0x80)
+#define	REQ_PUTCHAR		(0x81)
+#define	REQ_NOP			(0x88)
+
 #define	REPLY_TIMEOUT	(3000)			// ROM の答えを待つ時間（ミリ秒）
 #define	WRITE_CHUNK		(0x10000)		// 1回の命令で書く量。大きすぎると、書き終わる前に時間切れになる
 
@@ -175,10 +181,13 @@ bool Target::stop()
 	if (!requestBreak()) {
 		return (false);
 	}
+	// 止まる前に送られたリクエストが、先に来ることがある 
 	u8 status;
-	if (!Recv(&status, 1)) {
-		return (false);
-	}
+	do {
+		if (!Recv(&status, 1) || ((status >= REQ_FIRST) && !Request(status))) {
+			return (false);
+		}
+	} while (status >= REQ_FIRST);
 	mStopped = true;
 	return (true);
 }
@@ -251,11 +260,26 @@ bool Target::waitStop(u32 timeout, u32 *status)
 	if (n < 0) {
 		return (Fail("connection closed"));
 	}
+	if ((n > 0) && (b >= REQ_FIRST)) {
+		return (Request(b));
+	}
 	if (n > 0) {
 		*status = b;
 		mStopped = true;
 	}
 	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// takeText
+// Desc		: プログラムが表示した文字を取り出す
+// Param	: なし
+// Return	: 文字（なければ空）
+//--------------------------------------------------------------------------------------------------
+std::string Target::takeText()
+{
+	std::string text;
+	text.swap(mText);
+	return (text);
 }
 //--------------------------------------------------------------------------------------------------
 // requestBreak
@@ -371,6 +395,51 @@ bool Target::Recv(u8 *data, u32 size)
 		size -= (u32)n;
 	}
 	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// Request
+// Desc		: 動いているプログラムからのリクエストを処理する
+// Param	: 番号
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::Request(u8 no)
+{
+	switch (no) {
+	case REQ_PUTSTR:
+		{
+			u8 head[4];
+			if (!Recv(head, sizeof(head))) {
+				return (false);
+			}
+			// 長さがおかしくても、一度に場所を取らないように、少しずつ受ける 
+			u8 buf[256];
+			for (u32 rest = GetWord(head); rest != 0;) {
+				u32 n = (rest > sizeof(buf)) ? (u32)sizeof(buf) : rest;
+				if (!Recv(buf, n)) {
+					return (false);
+				}
+				mText.append((const char *)buf, n);
+				rest -= n;
+			}
+			return (true);
+		}
+	case REQ_PUTCHAR:
+		{
+			u8 c;
+			if (!Recv(&c, 1)) {
+				return (false);
+			}
+			mText.push_back((char)c);
+			return (true);
+		}
+	case REQ_NOP:
+		return (true);
+	default:
+		break;
+	}
+	char message[64];
+	snprintf(message, sizeof(message), "unsupported request (%02X) from the program", no);
+	return (Fail(message));
 }
 
 }	// db

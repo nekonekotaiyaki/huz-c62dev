@@ -191,11 +191,12 @@ s32 HuzLink::recv(u8 *data, u32 size, u32 timeout)
 		if ((r < 0) && mData.empty()) {
 			return (-1);
 		}
-		if (r == 0) {
-			break;
-		}
+		// CTRL+C のシグナルで、待ちが途中で終わることもある（r は 0）。時間が来るまでは続ける 
 		rest = limit - GetTime();
-		if (rest < 0) {
+		if (rest <= 0) {
+			if (r == 0) {
+				break;
+			}
 			rest = 0;
 		}
 	}

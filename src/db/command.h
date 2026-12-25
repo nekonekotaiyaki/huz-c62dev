@@ -15,6 +15,7 @@
 //   xa                       全レジスタの表示
 //   rst                      リセット
 //   q                        終了
+//   g、rg で動いているプログラムが pio_putchar、pio_putstr で表示した文字は、その場で表示する
 //   コマンドは ; で区切って、1行に複数書ける
 //   range は「start l長さ」か「start end」（end を含む）。数値は16進。% は2進、\ は8進、@ は10進
 //   アドレスには、シンボルも書ける（main、.main）。16進数としても読める名前（add など）は、「.」を付ける
@@ -29,6 +30,7 @@
 //     後ろを採った（システム領域が 0x7E00 から始まるため）。main が終わると中断する動きは、まだない。lp を変えないので、
 //     リセットの直後なら、ROM の待ちのループに戻る。それ以外では、どこに戻るか決まらない
 //   - rg で割り込みベクタを初期化する動きは、まだない
+//   - プログラムが表示した文字の文字コードは、変換しない（Shift-JIS の漢字は、UTF-8 の端末では化ける）
 //   - 式、レジスタ名、ソースの行でのアドレス指定、rg の終了アドレス、g のブレークポイントは、まだない
 //   - q のとき、プログラムが止まっていたら、再開してから終わる（次につないだときに、止められるように）。独自の動き
 //--------------------------------------------------------------------------------------------------
@@ -68,6 +70,7 @@ private:
 	void Go(bool isRun, const std::vector<std::string> *args);
 	void PrintSymbols(const std::vector<std::string> *args);
 	void PrintRegs();
+	void PrintText();
 	void Error(const std::string &message);
 
 	Target		*mTarget;
@@ -75,6 +78,7 @@ private:
 	SymbolTable	mSymbols;
 	u32			mDumpAddress;	// 範囲を省略した d の、次のアドレス
 	bool		mFailed;
+	bool		mLineOpen;		// プログラムの表示が、行の途中で終わっている
 };
 
 // 数値を読む。16進。% は2進、\ は8進、@ は10進。読めなければ false
