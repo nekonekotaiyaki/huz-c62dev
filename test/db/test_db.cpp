@@ -80,6 +80,11 @@ public:
 		out.clear();
 		return (!closed);
 	}
+	// 動いているプログラムが、ホストへ送ってくるデータ
+	void request(const std::vector<u8> &data)
+	{
+		out.insert(out.end(), data.begin(), data.end());
+	}
 	u32 word(u32 pos) const
 	{
 		return ((u32)ctx[pos] | ((u32)ctx[pos + 1] << 8) | ((u32)ctx[pos + 2] << 16) | ((u32)ctx[pos + 3] << 24));
@@ -541,6 +546,52 @@ static void testLoad(void)
 	CHECK_EQ(b.early, 0);
 }
 
+static void testRequest(void)
+{
+	FakeBoard b;
+	Target t(&b);
+	bool failed = true;
+
+	// 表示。止まらずに、待ち続ける。行の途中なら、止まった理由の前で改行する
+	CHECK(t.run(0x8000));
+	b.request({ 0x80, 5, 0, 0, 0, 'H', 'e', 'l', 'l', 'o', 0x81, '!', 0x88, 0x80, 0, 0, 0, 0 });
+	u32 status = 1;
+	CHECK(t.waitStop(1, &status) && (status == 0));
+	CHECK(!t.isStopped());
+	CHECK(t.takeText() == "Hello");
+	CHECK(t.takeText().empty());
+	b.stopAfter = 20;
+	b.stopStatus = 0x01;
+	CHECK(Run(&b, &t, "g", &failed) == "!\nkey break\npc  = 00008000\n");
+	CHECK(!failed);
+
+	// 改行で終わっていれば、そのまま。長い文字列と、0x80 以上の文字
+	std::vector<u8> data = { 0x80, 0x01, 0x03, 0, 0 };
+	std::string text(0x300, '\x82');
+	text += '\n';
+	data.insert(data.end(), text.begin(), text.end());
+	CHECK(t.resume());
+	b.request(data);
+	b.stopAfter = 0x400;
+	CHECK(Run(&b, &t, "g") == text + "key break\npc  = 00008000\n");
+
+	// 止めるときに、先に来ていたリクエスト
+	CHECK(t.resume());
+	b.request({ 0x81, 'A' });
+	CHECK(Run(&b, &t, "d 0 l1").find("00000000 : ") == 0);
+	CHECK(t.isStopped());
+
+	// 知らないリクエスト、途中で切れたリクエスト
+	CHECK(t.resume());
+	b.stopAfter = -1;
+	b.request({ 0x82 });
+	CHECK(!t.waitStop(1, &status));
+	CHECK(t.error() == "unsupported request (82) from the program");
+	b.request({ 0x80, 9, 0, 0, 0, 'x' });
+	CHECK(!t.waitStop(1, &status));
+	CHECK_EQ(b.early, 0);
+}
+
 int main(void)
 {
 	testNumber();
@@ -549,6 +600,7 @@ int main(void)
 	testRun();
 	testWildcard();
 	testLoad();
+	testRequest();
 	Run(nullptr, nullptr, "");
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail == 0 ? 0 : 1);

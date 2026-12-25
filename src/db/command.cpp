@@ -5,11 +5,13 @@
 #include "command.h"
 #include <signal.h>
 #include <string.h>
+#include <chrono>
 
 #define	DUMP_DEFAULT_SIZE	(0x100)
 #define	DUMP_LINE			(16)
 #define	DUMP_CHUNK			(0x1000)		// 1回に読む量。CTRL+C で、途中で止められるように分ける
 #define	WAIT_STEP			(100)
+#define	STOP_TIMEOUT		(3000)			// CTRL+C のあと、止まるのを待つ時間（ミリ秒）
 #define	SYMBOL_START		"__start"
 #define	SYMBOL_MAIN			"main"
 
@@ -138,6 +140,7 @@ Command::Command(Target *target, FILE *out)
 
 	mDumpAddress = 0;
 	mFailed = false;
+	mLineOpen = false;
 }
 //--------------------------------------------------------------------------------------------------
 // ~Command
@@ -182,7 +185,10 @@ bool Command::execute(const std::string &line)
 	size_t pos = 0;
 	for (;;) {
 		size_t e = line.find(';', pos);
-		if (!ExecuteOne(line.substr(pos, (e == std::string::npos) ? std::string::npos : e - pos))) {
+		bool isContinue = ExecuteOne(line.substr(pos, (e == std::string::npos) ? std::string::npos : e - pos));
+		// 止めるときに届いた文字など 
+		PrintText();
+		if (!isContinue) {
 			return (false);
 		}
 		if (e == std::string::npos) {
@@ -517,31 +523,37 @@ void Command::Go(bool isRun, const std::vector<std::string> *args)
 		return;
 	}
 	takeInterrupt();
+	mLineOpen = false;
 	if (!((!isRun && args->empty()) ? mTarget->resume() : mTarget->run(address, sp))) {
 		Error(mTarget->error());
 		return;
 	}
 	u32 status = 0;
-	u32 waited = 0;
 	bool asked = false;
+	std::chrono::steady_clock::time_point limit;
 	while (status == 0) {
 		if (takeInterrupt()) {
 			asked = true;
-			waited = 0;
+			limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(STOP_TIMEOUT);
 			if (!mTarget->requestBreak()) {
 				Error(mTarget->error());
 				return;
 			}
 		}
-		if (!mTarget->waitStop(WAIT_STEP, &status)) {
+		bool ok = mTarget->waitStop(WAIT_STEP, &status);
+		PrintText();
+		if (!ok) {
 			Error(mTarget->error());
 			return;
 		}
-		waited += WAIT_STEP;
-		if (asked && (status == 0) && (waited >= 3000)) {
+		if (asked && (status == 0) && (std::chrono::steady_clock::now() >= limit)) {
 			Error("cannot stop the program (try rst)");
 			return;
 		}
+	}
+	if (mLineOpen) {
+		fputc('\n', mOut);
+		mLineOpen = false;
 	}
 	fprintf(mOut, "%s\n", statusText(status).c_str());
 	TARGETREGS regs;
@@ -604,6 +616,22 @@ void Command::PrintRegs()
 	}
 }
 //--------------------------------------------------------------------------------------------------
+// PrintText
+// Desc		: プログラムが表示した文字があれば、表示する
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::PrintText()
+{
+	std::string text = mTarget->takeText();
+	if (text.empty()) {
+		return;
+	}
+	fwrite(text.data(), 1, text.size(), mOut);
+	fflush(mOut);
+	mLineOpen = (text.back() != '\n');
+}
+//--------------------------------------------------------------------------------------------------
 // Error
 // Desc		: エラーを表示する
 // Param	: 内容
@@ -612,6 +640,10 @@ void Command::PrintRegs()
 void Command::Error(const std::string &message)
 {
 	mFailed = true;
+	if (mLineOpen) {
+		fputc('\n', mOut);
+		mLineOpen = false;
+	}
 	fprintf(mOut, "%s\n", message.c_str());
 }
 
