@@ -427,6 +427,9 @@ void Command::ReadProgram(bool isProgram, bool isSymbol, const std::vector<std::
 		return;
 	}
 	if (isProgram) {
+		// 前のプログラムが開いたままのファイルは、もう使わない 
+		mTarget->closeFiles();
+
 		// 途中で失敗しないように、先に全部確かめる 
 		for (const auto &s : ex.segments) {
 			if ((u64)s.address + s.size > 0x100000000ull) {

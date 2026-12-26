@@ -8,8 +8,8 @@
 //   - 4 再開、5 レジスタを読む、6 レジスタを書く、7 主メモリを読む、8 主メモリに書く
 //   - 実行は、5 で読んで、0x41 を送り、PC と PSW（0x1000）を書き換えて 6 で戻し、4 で再開する
 //   - 動いているプログラムは、ホストへリクエストを送ることがある（番号は PIO.TXT の実行ステータスの 0x80 以上）。止まった理由と
-//     同じところに来るが、プログラムは止まらない。対応するのは、0x80 文字列の表示（長さ、文字列）、0x81 文字の表示
-//     （1バイト）、0x88 何もしない。続くデータの形は、FXDB の受け方から分かったこと
+//     同じところに来るが、プログラムは止まらない。文字の表示と、ファイルの読み書きに
+//     対応する（0x82 キー入力は、まだ）。続くデータの形は、FXDB の受け方から分かったこと（huz-c62env の docs/rom-design.md 4 節）
 // 【CAUTION】
 //   - レジスタの 0xA8 バイトの並びは、r0〜r31、PSW、PIR、PC の位置だけを使う（ほかは未確認）
 //   - 命令 0x41 の意味は分からない。ドライバに合わせて送る
@@ -17,6 +17,7 @@
 #ifndef	__C62DEV_DB_TARGET_H__
 #define	__C62DEV_DB_TARGET_H__
 
+#include "hostfile.h"
 #include "link.h"
 #include <string>
 #include <vector>
@@ -62,6 +63,9 @@ public:
 	// プログラムが表示した文字を取り出す（取り出したら空になる）。文字コードは、プログラムが送ったまま
 	std::string takeText();
 
+	// プログラムが開いたままのファイルを、全部閉じる
+	void closeFiles();
+
 	// ブレークを送る（止まるのは待たない）
 	bool requestBreak();
 
@@ -74,11 +78,19 @@ private:
 	bool SendCommand(u32 cmd);
 	bool SendWords(u32 a, u32 b);
 	bool Recv(u8 *data, u32 size);
+	bool RecvWord(u32 *value);
+	bool RecvString(std::string *text);
+	bool SendWord(u32 value);
 	bool Request(u8 no);
+	bool RequestOpen();
+	bool RequestRead();
+	bool RequestWrite();
+	bool RequestSeek();
 
 	ILink		*mLink;
 	bool		mStopped;		// ROM のモニタが、命令を待っている
 	std::string	mText;			// プログラムが表示した文字で、まだ取り出していないもの
+	HostFile	mFiles;			// プログラムが開いたファイル
 	std::string	mError;
 };
 

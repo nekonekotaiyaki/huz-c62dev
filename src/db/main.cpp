@@ -53,6 +53,12 @@ static bool ReadCommandFile(const char *path, std::vector<std::string> *lines)
 	}
 	std::string line;
 	while (std::getline(f, line)) {
+		// MS-DOS のエディターは、終わりに 0x1A を付けることがある。その後ろは読まない 
+		size_t end = line.find('\x1A');
+		if (end != std::string::npos) {
+			lines->push_back(line.substr(0, end));
+			break;
+		}
 		lines->push_back(line);
 	}
 	return (true);

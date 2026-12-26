@@ -22,7 +22,15 @@
 #define	REQ_FIRST		(0x80)
 #define	REQ_PUTSTR		(0x80)
 #define	REQ_PUTCHAR		(0x81)
+#define	REQ_FOPEN		(0x83)
+#define	REQ_FCLOSE		(0x84)
+#define	REQ_FREAD		(0x85)
+#define	REQ_FWRITE		(0x86)
+#define	REQ_FSEEK		(0x87)
 #define	REQ_NOP			(0x88)
+#define	REQ_GETERROR	(0x89)
+
+#define	FILE_BLOCK_SIZE	(4096)
 
 #define	REPLY_TIMEOUT	(3000)			// ROM の答えを待つ時間（ミリ秒）
 #define	WRITE_CHUNK		(0x10000)		// 1回の命令で書く量。大きすぎると、書き終わる前に時間切れになる
@@ -282,6 +290,16 @@ std::string Target::takeText()
 	return (text);
 }
 //--------------------------------------------------------------------------------------------------
+// closeFiles
+// Desc		: プログラムが開いたままのファイルを、全部閉じる
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Target::closeFiles()
+{
+	mFiles.closeAll();
+}
+//--------------------------------------------------------------------------------------------------
 // requestBreak
 // Desc		: ブレークを送る
 // Param	: なし
@@ -303,6 +321,7 @@ bool Target::requestBreak()
 bool Target::reset()
 {
 	mStopped = false;
+	mFiles.closeAll();
 	if (!mLink->resetBoard()) {
 		return (Fail("cannot reset"));
 	}
@@ -397,49 +416,191 @@ bool Target::Recv(u8 *data, u32 size)
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
+// RecvWord
+// Desc		: 4バイトの数値を受ける
+// Param	: 格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::RecvWord(u32 *value)
+{
+	u8 b[4];
+	if (!Recv(b, sizeof(b))) {
+		return (false);
+	}
+	*value = GetWord(b);
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// RecvString
+// Desc		: 長さの付いた文字列を受ける
+// Param	: 格納先（後ろに足す）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::RecvString(std::string *text)
+{
+	u32 rest;
+	if (!RecvWord(&rest)) {
+		return (false);
+	}
+	// 長さがおかしくても、一度に場所を取らないように、少しずつ受ける 
+	u8 buf[256];
+	while (rest != 0) {
+		u32 n = (rest > sizeof(buf)) ? (u32)sizeof(buf) : rest;
+		if (!Recv(buf, n)) {
+			return (false);
+		}
+		text->append((const char *)buf, n);
+		rest -= n;
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// SendWord
+// Desc		: 4バイトの数値を送る
+// Param	: 値
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::SendWord(u32 value)
+{
+	u8 b[4];
+	PutWord(b, value);
+	return (mLink->send(b, sizeof(b)) || Fail("connection closed"));
+}
+//--------------------------------------------------------------------------------------------------
 // Request
 // Desc		: 動いているプログラムからのリクエストを処理する
 // Param	: 番号
-// Return	: 成功なら true
+// Return	: 成功なら true（ファイルの操作の失敗は、プログラムに知らせるだけで、true）
 //--------------------------------------------------------------------------------------------------
 bool Target::Request(u8 no)
 {
+	u8 b;
 	switch (no) {
 	case REQ_PUTSTR:
-		{
-			u8 head[4];
-			if (!Recv(head, sizeof(head))) {
-				return (false);
-			}
-			// 長さがおかしくても、一度に場所を取らないように、少しずつ受ける 
-			u8 buf[256];
-			for (u32 rest = GetWord(head); rest != 0;) {
-				u32 n = (rest > sizeof(buf)) ? (u32)sizeof(buf) : rest;
-				if (!Recv(buf, n)) {
-					return (false);
-				}
-				mText.append((const char *)buf, n);
-				rest -= n;
-			}
-			return (true);
-		}
+		return (RecvString(&mText));
 	case REQ_PUTCHAR:
-		{
-			u8 c;
-			if (!Recv(&c, 1)) {
-				return (false);
-			}
-			mText.push_back((char)c);
-			return (true);
+		if (!Recv(&b, 1)) {
+			return (false);
 		}
+		mText.push_back((char)b);
+		return (true);
+	case REQ_FOPEN:
+		return (RequestOpen());
+	case REQ_FCLOSE:
+		if (!Recv(&b, 1)) {
+			return (false);
+		}
+		mFiles.close(b);
+		return (true);
+	case REQ_FREAD:
+		return (RequestRead());
+	case REQ_FWRITE:
+		return (RequestWrite());
+	case REQ_FSEEK:
+		return (RequestSeek());
 	case REQ_NOP:
 		return (true);
+	case REQ_GETERROR:
+		return (SendWord(mFiles.error()));
 	default:
 		break;
 	}
 	char message[64];
 	snprintf(message, sizeof(message), "unsupported request (%02X) from the program", no);
 	return (Fail(message));
+}
+//--------------------------------------------------------------------------------------------------
+// RequestOpen
+// Desc		: ファイルを開く。ファイル名とモードを受けて、ファイル番号（失敗は 0xFF）を返す
+// Param	: なし
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::RequestOpen()
+{
+	std::string name;
+	std::string mode;
+	if (!RecvString(&name) || !RecvString(&mode)) {
+		return (false);
+	}
+	u8 fh = (u8)mFiles.open(name, mode);
+	return (mLink->send(&fh, 1) || Fail("connection closed"));
+}
+//--------------------------------------------------------------------------------------------------
+// RequestRead
+// Desc		: ファイルを読む。読めた長さに関係なく、求められた長さのデータ（足りない分は 0）と、結果を返す
+// Param	: なし
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::RequestRead()
+{
+	u8 fh;
+	u32 rest;
+	if (!Recv(&fh, 1) || !RecvWord(&rest)) {
+		return (false);
+	}
+	s32 total = 0;
+	bool isEnd = false;
+	u8 buf[FILE_BLOCK_SIZE];
+	while (rest != 0) {
+		u32 size = (rest > sizeof(buf)) ? (u32)sizeof(buf) : rest;
+		memset(buf, 0, size);
+		if (!isEnd) {
+			s32 n = mFiles.read(fh, buf, size);
+			isEnd = (n < (s32)size);
+			total = (n < 0) ? -1 : (total + n);
+		}
+		if (!mLink->send(buf, size)) {
+			return (Fail("connection closed"));
+		}
+		rest -= size;
+	}
+	return (SendWord((u32)total));
+}
+//--------------------------------------------------------------------------------------------------
+// RequestWrite
+// Desc		: ファイルに書く。データを受けて、結果を返す。書けなくなっても、データは最後まで受ける
+// Param	: なし
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::RequestWrite()
+{
+	u8 fh;
+	u32 rest;
+	if (!Recv(&fh, 1) || !RecvWord(&rest)) {
+		return (false);
+	}
+	s32 total = 0;
+	bool isEnd = false;
+	u8 buf[FILE_BLOCK_SIZE];
+	while (rest != 0) {
+		u32 size = (rest > sizeof(buf)) ? (u32)sizeof(buf) : rest;
+		if (!Recv(buf, size)) {
+			return (false);
+		}
+		if (!isEnd) {
+			s32 n = mFiles.write(fh, buf, size);
+			isEnd = (n < (s32)size);
+			total = (n < 0) ? -1 : (total + n);
+		}
+		rest -= size;
+	}
+	return (SendWord((u32)total));
+}
+//--------------------------------------------------------------------------------------------------
+// RequestSeek
+// Desc		: ファイルの位置を動かす。番号、位置、基準を受けて、結果を返す
+// Param	: なし
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::RequestSeek()
+{
+	u8 fh;
+	u32 pos;
+	u8 from;
+	if (!Recv(&fh, 1) || !RecvWord(&pos) || !Recv(&from, 1)) {
+		return (false);
+	}
+	return (SendWord((u32)mFiles.seek(fh, (s32)pos, from)));
 }
 
 }	// db
