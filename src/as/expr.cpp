@@ -7,6 +7,8 @@
 #include <string.h>
 #include "lib/sjis/sjisenc.h"
 
+using namespace c62dev::hufile;
+
 #define	EXPR_DEPTH_MAX		(256)		// かっこと単項演算子の入れ子の上限
 #define	EXPR_CHARS_MAX		(4)			// 文字定数の最大バイト数
 
@@ -17,55 +19,55 @@ namespace as {
 struct ASOPNAME {
 	const char	*name;
 	int			level;		// 二項演算子の段（0 が一番後に計算する）。-1 は単項
-	AsOperator	op;
+	HuOperator	op;
 };
 
 static const ASOPNAME OpTable[] = {
-	{ "||",		0,	ASOP_LOR },
-	{ "&&",		1,	ASOP_LAND },
-	{ "|",		3,	ASOP_OR },
-	{ "^",		3,	ASOP_XOR },
-	{ "&",		4,	ASOP_AND },
-	{ "==",		2,	ASOP_EQ },
-	{ "!=",		2,	ASOP_NE },
-	{ "<<",		6,	ASOP_SHL },
-	{ ">>",		6,	ASOP_SHR },
-	{ "<=",		2,	ASOP_LE },
-	{ ">=",		2,	ASOP_GE },
-	{ "<",		2,	ASOP_LT },
-	{ ">",		2,	ASOP_GT },
-	{ "+",		5,	ASOP_ADD },
-	{ "-",		5,	ASOP_SUB },
-	{ "*",		6,	ASOP_MUL },
-	{ "/",		6,	ASOP_DIV },
-	{ "%",		6,	ASOP_MOD },
-	{ "eq",		2,	ASOP_EQ },
-	{ "ne",		2,	ASOP_NE },
-	{ "lt",		2,	ASOP_LT },
-	{ "le",		2,	ASOP_LE },
-	{ "gt",		2,	ASOP_GT },
-	{ "ge",		2,	ASOP_GE },
-	{ "slt",	2,	ASOP_SLT },
-	{ "sle",	2,	ASOP_SLE },
-	{ "sgt",	2,	ASOP_SGT },
-	{ "sge",	2,	ASOP_SGE },
-	{ "mod",	6,	ASOP_MOD },
-	{ "lsr",	6,	ASOP_SHR },
-	{ "lsl",	6,	ASOP_SHL },
-	{ "asr",	6,	ASOP_ASR },
-	{ "+",		-1,	ASOP_PLUS },
-	{ "-",		-1,	ASOP_NEG },
-	{ "!",		-1,	ASOP_LNOT },
-	{ "~",		-1,	ASOP_NOT },
-	{ "high",	-1,	ASOP_HIGH },
-	{ "low",	-1,	ASOP_LOW },
-	{ "highw",	-1,	ASOP_HI },
-	{ "hi",		-1,	ASOP_HI },
-	{ "loww",	-1,	ASOP_LO },
-	{ "lo",		-1,	ASOP_LO },
-	{ "hi1",	-1,	ASOP_HI1 },
-	{ "sbyte",	-1,	ASOP_SBYTE },
-	{ "rev",	-1,	ASOP_REV },
+	{ "||",		0,	HUOP_LOR },
+	{ "&&",		1,	HUOP_LAND },
+	{ "|",		3,	HUOP_OR },
+	{ "^",		3,	HUOP_XOR },
+	{ "&",		4,	HUOP_AND },
+	{ "==",		2,	HUOP_EQ },
+	{ "!=",		2,	HUOP_NE },
+	{ "<<",		6,	HUOP_SHL },
+	{ ">>",		6,	HUOP_SHR },
+	{ "<=",		2,	HUOP_LE },
+	{ ">=",		2,	HUOP_GE },
+	{ "<",		2,	HUOP_LT },
+	{ ">",		2,	HUOP_GT },
+	{ "+",		5,	HUOP_ADD },
+	{ "-",		5,	HUOP_SUB },
+	{ "*",		6,	HUOP_MUL },
+	{ "/",		6,	HUOP_DIV },
+	{ "%",		6,	HUOP_MOD },
+	{ "eq",		2,	HUOP_EQ },
+	{ "ne",		2,	HUOP_NE },
+	{ "lt",		2,	HUOP_LT },
+	{ "le",		2,	HUOP_LE },
+	{ "gt",		2,	HUOP_GT },
+	{ "ge",		2,	HUOP_GE },
+	{ "slt",	2,	HUOP_SLT },
+	{ "sle",	2,	HUOP_SLE },
+	{ "sgt",	2,	HUOP_SGT },
+	{ "sge",	2,	HUOP_SGE },
+	{ "mod",	6,	HUOP_MOD },
+	{ "lsr",	6,	HUOP_SHR },
+	{ "lsl",	6,	HUOP_SHL },
+	{ "asr",	6,	HUOP_ASR },
+	{ "+",		-1,	HUOP_PLUS },
+	{ "-",		-1,	HUOP_NEG },
+	{ "!",		-1,	HUOP_LNOT },
+	{ "~",		-1,	HUOP_NOT },
+	{ "high",	-1,	HUOP_HIGH },
+	{ "low",	-1,	HUOP_LOW },
+	{ "highw",	-1,	HUOP_HI },
+	{ "hi",		-1,	HUOP_HI },
+	{ "loww",	-1,	HUOP_LO },
+	{ "lo",		-1,	HUOP_LO },
+	{ "hi1",	-1,	HUOP_HI1 },
+	{ "sbyte",	-1,	HUOP_SBYTE },
+	{ "rev",	-1,	HUOP_REV },
 };
 static const int LevelCount = 7;
 
@@ -343,7 +345,7 @@ static void PushTerm(ASVALUE *v)
 	ASTERM t;
 	t.isOp = false;
 	t.isUnary = false;
-	t.op = ASOP_PLUS;
+	t.op = HUOP_PLUS;
 	t.type = v->type;
 	t.seg = v->seg;
 	t.value = v->value;
@@ -356,7 +358,7 @@ static void PushTerm(ASVALUE *v)
 //			: 演算子
 //			: 単項なら true
 //--------------------------------------------------------------------------------------------------
-static void PushOp(ASVALUE *v, AsOperator op, bool isUnary)
+static void PushOp(ASVALUE *v, HuOperator op, bool isUnary)
 {
 	ASTERM t;
 	t.isOp = true;
@@ -368,91 +370,6 @@ static void PushOp(ASVALUE *v, AsOperator op, bool isUnary)
 	v->terms.push_back(t);
 }
 //--------------------------------------------------------------------------------------------------
-// CalcUnary
-// Desc		: 数の単項演算
-// Param	: 演算子
-//			: 値（結果も入る）
-//			: エラーの理由
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-static bool CalcUnary(AsOperator op, u32 *v, std::string *err)
-{
-	u32 a = *v;
-	switch (op) {
-	case ASOP_PLUS:		break;
-	case ASOP_NEG:		*v = 0u - a;	break;
-	case ASOP_NOT:		*v = ~a;	break;
-	case ASOP_LNOT:		*v = (a == 0) ? 1 : 0;	break;
-	case ASOP_HIGH:		*v = (a >> 8) & 0xFF;	break;
-	case ASOP_LOW:		*v = a & 0xFF;	break;
-	case ASOP_HI:		*v = a >> 16;	break;
-	case ASOP_LO:		*v = a & 0xFFFF;	break;
-	case ASOP_HI1:		*v = ((a >> 16) + ((a >> 15) & 1)) & 0xFFFF;	break;
-	case ASOP_REV:		*v = ((a >> 8) & 0xFF) | ((a & 0xFF) << 8);	break;
-	case ASOP_SBYTE:
-		if (((s32)a < -128) || ((s32)a > 127)) {
-			return (SetError(err, "relative byte out of range"));
-		}
-		break;
-	default:
-		return (SetError(err, "illegal expression"));
-	}
-	return (true);
-}
-//--------------------------------------------------------------------------------------------------
-// CalcBinary
-// Desc		: 数の二項演算
-// Param	: 演算子
-//			: 左、右
-//			: 結果の格納先
-//			: エラーの理由
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-static bool CalcBinary(AsOperator op, u32 a, u32 b, u32 *out, std::string *err)
-{
-	s32 sa = (s32)a;
-	s32 sb = (s32)b;
-	switch (op) {
-	case ASOP_MUL:	*out = a * b;	break;
-	case ASOP_DIV:
-	case ASOP_MOD:
-		if (b == 0) {
-			return (SetError(err, "division by zero"));
-		}
-		// 0x80000000 / -1 は、32ビットに収まらない
-		if (sb == -1) {
-			*out = (op == ASOP_DIV) ? (0u - a) : 0;
-		}
-		else {
-			*out = (u32)((op == ASOP_DIV) ? (sa / sb) : (sa % sb));
-		}
-		break;
-	case ASOP_SHR:	*out = a >> (b & 31);	break;
-	case ASOP_SHL:	*out = a << (b & 31);	break;
-	case ASOP_ASR:	*out = (u32)((s64)sa >> (b & 31));	break;
-	case ASOP_ADD:	*out = a + b;	break;
-	case ASOP_SUB:	*out = a - b;	break;
-	case ASOP_EQ:	*out = (a == b);	break;
-	case ASOP_NE:	*out = (a != b);	break;
-	case ASOP_LT:	*out = (a < b);		break;
-	case ASOP_LE:	*out = (a <= b);	break;
-	case ASOP_GT:	*out = (a > b);		break;
-	case ASOP_GE:	*out = (a >= b);	break;
-	case ASOP_SLT:	*out = (sa < sb);	break;
-	case ASOP_SLE:	*out = (sa <= sb);	break;
-	case ASOP_SGT:	*out = (sa > sb);	break;
-	case ASOP_SGE:	*out = (sa >= sb);	break;
-	case ASOP_AND:	*out = a & b;	break;
-	case ASOP_XOR:	*out = a ^ b;	break;
-	case ASOP_OR:	*out = a | b;	break;
-	case ASOP_LAND:	*out = ((a != 0) && (b != 0));	break;
-	case ASOP_LOR:	*out = ((a != 0) || (b != 0));	break;
-	default:
-		return (SetError(err, "illegal expression"));
-	}
-	return (true);
-}
-//--------------------------------------------------------------------------------------------------
 // ApplyUnary
 // Desc		: 単項演算
 // Param	: 演算子
@@ -460,25 +377,25 @@ static bool CalcBinary(AsOperator op, u32 a, u32 b, u32 *out, std::string *err)
 //			: エラーの理由
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-static bool ApplyUnary(AsOperator op, ASVALUE *v, std::string *err)
+static bool ApplyUnary(HuOperator op, ASVALUE *v, std::string *err)
 {
 	v->isString = false;
 	PushOp(v, op, true);
 	if (v->isFloat) {
-		if (op == ASOP_NEG) {
+		if (op == HUOP_NEG) {
 			v->value ^= 0x80000000u;
 			return (true);
 		}
-		return ((op == ASOP_PLUS) ? true : SetError(err, "illegal operand"));
+		return ((op == HUOP_PLUS) ? true : SetError(err, "illegal operand"));
 	}
 	if (v->type == ASTYPE_ABS) {
-		return (CalcUnary(op, &v->value, err));
+		return (calcUnary(op, &v->value, err));
 	}
 	if (v->type == ASTYPE_REL) {
-		if (op == ASOP_PLUS) {
+		if (op == HUOP_PLUS) {
 			return (true);
 		}
-		if ((op == ASOP_NEG) || (op == ASOP_NOT) || (op == ASOP_LNOT)) {
+		if ((op == HUOP_NEG) || (op == HUOP_NOT) || (op == HUOP_LNOT)) {
 			return (SetError(err, "illegal relative expression"));
 		}
 	}
@@ -494,7 +411,7 @@ static bool ApplyUnary(AsOperator op, ASVALUE *v, std::string *err)
 //			: エラーの理由
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-static bool ApplyBinary(AsOperator op, ASVALUE *a, const ASVALUE *b, std::string *err)
+static bool ApplyBinary(HuOperator op, ASVALUE *a, const ASVALUE *b, std::string *err)
 {
 	a->isString = false;
 	a->terms.insert(a->terms.end(), b->terms.begin(), b->terms.end());
@@ -503,17 +420,17 @@ static bool ApplyBinary(AsOperator op, ASVALUE *a, const ASVALUE *b, std::string
 		return (SetError(err, "illegal operand"));
 	}
 	if ((a->type == ASTYPE_ABS) && (b->type == ASTYPE_ABS)) {
-		return (CalcBinary(op, a->value, b->value, &a->value, err));
+		return (calcBinary(op, a->value, b->value, &a->value, err));
 	}
-	if (op == ASOP_LOR) {
+	if (op == HUOP_LOR) {
 		return (SetError(err, "illegal external expression"));
 	}
 
 	// ラベルに数を足す、引く。同じセグメントのラベルの差
 	bool relA = (a->type == ASTYPE_REL);
 	bool relB = (b->type == ASTYPE_REL);
-	if ((op == ASOP_ADD) || (op == ASOP_SUB)) {
-		if ((op == ASOP_SUB) && relA && relB && (a->seg == b->seg)) {
+	if ((op == HUOP_ADD) || (op == HUOP_SUB)) {
+		if ((op == HUOP_SUB) && relA && relB && (a->seg == b->seg)) {
 			a->type = ASTYPE_ABS;
 			a->value -= b->value;
 			return (true);
@@ -521,13 +438,13 @@ static bool ApplyBinary(AsOperator op, ASVALUE *a, const ASVALUE *b, std::string
 		if ((relA && (b->type == ASTYPE_ABS)) || (relB && (a->type == ASTYPE_ABS))) {
 			a->seg = relA ? a->seg : b->seg;
 			a->type = ASTYPE_REL;
-			a->value = (op == ASOP_ADD) ? (a->value + b->value) : (a->value - b->value);
+			a->value = (op == HUOP_ADD) ? (a->value + b->value) : (a->value - b->value);
 			return (true);
 		}
 	}
 	// ほかの演算に使えるラベルは、「ラベル & 数」と「ラベル シフト 数」。外部シンボルとの演算は、何でもよい 
 	else if ((relA || relB) && (a->type != ASTYPE_EXT) && (b->type != ASTYPE_EXT)) {
-		bool usable = (op == ASOP_AND) || (op == ASOP_SHR) || (op == ASOP_SHL) || (op == ASOP_ASR);
+		bool usable = (op == HUOP_AND) || (op == HUOP_SHR) || (op == HUOP_SHL) || (op == HUOP_ASR);
 		if (!usable || relB) {
 			return (SetError(err, "illegal relative expression"));
 		}
@@ -714,7 +631,7 @@ static bool ReadPrimary(ASCURSOR *cur, int depth, ASVALUE *v, std::string *err)
 	ASTERM t;
 	t.isOp = false;
 	t.isUnary = false;
-	t.op = ASOP_PLUS;
+	t.op = HUOP_PLUS;
 	t.type = ASTYPE_ABS;
 	t.seg = 0;
 	t.value = 0;
@@ -896,7 +813,7 @@ void setNumber(ASVALUE *value, u32 number)
 //--------------------------------------------------------------------------------------------------
 bool negate(ASVALUE *value, std::string *err)
 {
-	return (ApplyUnary(ASOP_NEG, value, err));
+	return (ApplyUnary(HUOP_NEG, value, err));
 }
 //--------------------------------------------------------------------------------------------------
 // calcTerms

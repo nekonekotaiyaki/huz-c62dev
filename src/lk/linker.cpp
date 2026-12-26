@@ -3,6 +3,8 @@
 // Desc		: リンカーの本体
 //--------------------------------------------------------------------------------------------------
 #include "linker.h"
+#include "lib/hufile/hucalc.h"
+#include <algorithm>
 #include <map>
 #include <set>
 #include <stdio.h>
@@ -22,6 +24,14 @@ struct LINKOBJ {
 	std::map<u32, int>	idToSeg;		// 種類番号 → セグメント（配列の位置）
 };
 
+// セグメントのクラス。-p の指定がないものを、続けて置く順
+#define	CLASS_TEXT				(0)
+#define	CLASS_DATA				(1)
+#define	CLASS_OFFSET_DATA		(2)
+#define	CLASS_OFFSET_BSS		(3)
+#define	CLASS_BSS				(4)
+#define	CLASS_ZERO				(5)
+
 // 同じ名前のセグメントをつないだもの
 struct GROUP {
 	std::string			name;
@@ -29,7 +39,10 @@ struct GROUP {
 	bool				bss;
 	bool				zero;			// zero クラス
 	bool				offset;			// offset クラス（gp 相対）
+	u32					number;			// .ex に書くセグメント番号
+	size_t				appear;			// .o に出てきた順
 	bool				placed;
+	bool				hasOrigin;		// アドレスが .o で決まっている（.text "名前",アドレス など）
 	u32					size;
 	u32					base;
 	std::vector<u8>		data;
@@ -38,14 +51,8 @@ struct GROUP {
 // 公開シンボル
 struct SYMBOL {
 	int					obj;
-	int					seg;		// セグメント（配列の位置）
+	int					seg;		// セグメント（配列の位置）。-1 なら数（.equ を公開したもの）
 	u32					offset;
-};
-
-// .A の索引の1件
-struct LIBREF {
-	int					lib;
-	int					member;
 };
 
 // 作業の全体
@@ -55,8 +62,6 @@ struct WORK {
 	std::map<std::string, SYMBOL>		symbols;
 	std::map<std::string, int>			groupIndex;
 	std::vector<std::vector<HUFILE> >	memberFiles;		// .A の部品を読んだもの
-	std::map<std::string, LIBREF>		libIndex;
-	std::vector<std::vector<bool> >		memberUsed;
 	const std::vector<LKLIBRARY>		*libs;
 };
 
@@ -142,7 +147,7 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 		}
 		u32 id = wide ? p->seg : HUSYM_OBJ_SEG(p->value);
 		std::map<u32, int>::const_iterator it = o.idToSeg.find(id);
-		if (it == o.idToSeg.end()) {
+		if ((id != 0) && (it == o.idToSeg.end())) {
 			return (SetError(err, name + ": symbol " + p->name + " refers to unknown segment id: " + Hex(id)));
 		}
 		if (w->symbols.count(p->name) != 0) {
@@ -150,7 +155,7 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 		}
 		SYMBOL s;
 		s.obj = index;
-		s.seg = it->second;
+		s.seg = (id != 0) ? it->second : -1;
 		s.offset = wide ? p->value : HUSYM_OBJ_OFF(p->value);
 		w->symbols[p->name] = s;
 	}
@@ -158,67 +163,80 @@ static bool AddObject(WORK *w, const std::string &name, const HUFILE *file, std:
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
-// BuildLibIndex
-// Desc		: .A の部品を読み、公開シンボルの索引を作る（先に見つけたものを使う）
+// LoadMembers
+// Desc		: .A の部品を読む
 // Param	: 作業
 //			: エラーメッセージの格納先
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-static bool BuildLibIndex(WORK *w, std::string *err)
+static bool LoadMembers(WORK *w, std::string *err)
 {
 	w->memberFiles.resize(w->libs->size());
-	w->memberUsed.resize(w->libs->size());
 	for (size_t l = 0; l < w->libs->size(); l++) {
 		const LKLIBRARY *lib = &(*w->libs)[l];
 		w->memberFiles[l].resize(lib->lib.members.size());
-		w->memberUsed[l].assign(lib->lib.members.size(), false);
 		for (size_t m = 0; m < lib->lib.members.size(); m++) {
 			const HULIBMEMBER *mem = &lib->lib.members[m];
 			std::string e;
 			if (!load(mem->data.data(), mem->data.size(), &w->memberFiles[l][m], &e)) {
 				return (SetError(err, lib->name + ": member " + mem->name + ": " + e));
 			}
-			for (size_t i = 0; i < w->memberFiles[l][m].publics.size(); i++) {
-				const std::string *n = &w->memberFiles[l][m].publics[i].name;
-				if (w->libIndex.count(*n) == 0) {
-					LIBREF r;
-					r.lib = (int)l;
-					r.member = (int)m;
-					w->libIndex[*n] = r;
-				}
-			}
 		}
 	}
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
+// AddWanted
+// Desc		: まだ定義がない外部シンボルを、探すものに加える
+// Param	: 作業
+//			: .o
+//			: 探すもの
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void AddWanted(const WORK *w, const HUFILE *file, std::set<std::string> *wanted)
+{
+	for (size_t k = 0; k < file->externs.size(); k++) {
+		if (w->symbols.count(file->externs[k]) == 0) {
+			wanted->insert(file->externs[k]);
+		}
+	}
+}
+//--------------------------------------------------------------------------------------------------
 // ResolveExterns
-// Desc		: 外部参照を、.A の部品で解決する。取り込んだ部品の外部参照も解決する
+// Desc		: 外部参照を、.A の部品で解決する。.A は、与えた順に1つずつ調べて、前のものには戻らない（FXLK.TXT 3.3）。
+//			: 1つの .A の中では、部品の表を先頭から見て、要るものを取り込む。取り込んだものがあれば、先頭からもう一度見る
 // Param	: 作業
 //			: エラーメッセージの格納先
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
 static bool ResolveExterns(WORK *w, std::string *err)
 {
+	std::set<std::string> wanted;		// 未解決のもの。特殊シンボルも混ざるので、残ってもここではエラーにしない 
 	for (size_t i = 0; i < w->objs.size(); i++) {
-		for (size_t k = 0; k < w->objs[i].file.externs.size(); k++) {
-			std::string name = w->objs[i].file.externs[k];
-			if (w->symbols.count(name) != 0) {
-				continue;
-			}
-			std::map<std::string, LIBREF>::const_iterator it = w->libIndex.find(name);
-			if (it == w->libIndex.end()) {
-				continue;		// 未解決。特殊シンボルかもしれないので、後で調べる 
-			}
-			int l = it->second.lib;
-			int m = it->second.member;
-			if (w->memberUsed[l][m]) {
-				continue;
-			}
-			w->memberUsed[l][m] = true;
-			const LKLIBRARY *lib = &(*w->libs)[l];
-			if (!AddObject(w, lib->name + "(" + lib->lib.members[m].name + ")", &w->memberFiles[l][m], err)) {
-				return (false);
+		AddWanted(w, &w->objs[i].file, &wanted);
+	}
+	for (size_t l = 0; l < w->libs->size(); l++) {
+		const LKLIBRARY *lib = &(*w->libs)[l];
+		bool added = true;
+		while (added) {
+			added = false;
+			for (size_t m = 0; m < lib->lib.members.size(); m++) {
+				const HUFILE *file = &w->memberFiles[l][m];
+				bool need = false;
+				for (size_t k = 0; (k < file->publics.size()) && !need; k++) {
+					need = (wanted.count(file->publics[k].name) != 0);
+				}
+				if (!need) {
+					continue;
+				}
+				if (!AddObject(w, lib->name + "(" + lib->lib.members[m].name + ")", file, err)) {
+					return (false);
+				}
+				for (size_t k = 0; k < file->publics.size(); k++) {
+					wanted.erase(file->publics[k].name);
+				}
+				AddWanted(w, file, &wanted);
+				added = true;
 			}
 		}
 	}
@@ -226,12 +244,13 @@ static bool ResolveExterns(WORK *w, std::string *err)
 }
 //--------------------------------------------------------------------------------------------------
 // BuildGroups
-// Desc		: 同じ名前のセグメントをつなぐ。並びは cseg、dseg、bseg、その他（取り込んだ順）
+// Desc		: 同じ名前のセグメントをつなぐ。並びは、-p に書いた順、そのあとに、.o に出てきた順（実物の .ex の並び）
 // Param	: 作業
+//			: 設定
 //			: エラーメッセージの格納先
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-static bool BuildGroups(WORK *w, std::string *err)
+static bool BuildGroups(WORK *w, const LKCONFIG *cfg, std::string *err)
 {
 	std::vector<GROUP> found;
 	std::map<std::string, int> idx;
@@ -245,11 +264,14 @@ static bool BuildGroups(WORK *w, std::string *err)
 			if (it == idx.end()) {
 				GROUP g;
 				g.name = seg->name;
-				g.flags = seg->flags;
+				g.flags = seg->flags & ~HUSEG_FLAG_EXE;
 				g.bss = ((seg->flags & HUSEG_FLAG_BSS) != 0);
 				g.zero = ((seg->flags & HUSEG_FLAG_ZERO) != 0);
 				g.offset = ((seg->flags & HUSEG_FLAG_OFFSET) != 0);
+				g.number = 0;
+				g.appear = found.size();
 				g.placed = false;
+				g.hasOrigin = false;
 				g.size = 0;
 				g.base = 0;
 				idx[seg->name] = (int)found.size();
@@ -257,7 +279,14 @@ static bool BuildGroups(WORK *w, std::string *err)
 				it = idx.find(seg->name);
 			}
 			GROUP *g = &found[it->second];
-			if (g->flags != seg->flags) {
+			if (seg->flags & HUSEG_FLAG_EXE) {
+				if (g->hasOrigin) {
+					return (SetError(err, o->name + ": invalid segment origin (" + seg->name + ")"));
+				}
+				g->hasOrigin = true;
+				g->base = seg->address;
+			}
+			if (g->flags != (seg->flags & ~HUSEG_FLAG_EXE)) {
 				return (SetError(err, o->name + ": segment " + seg->name + " flags differ from other objects: " + Hex(seg->flags) + " and " + Hex(g->flags)));
 			}
 			if ((u64)g->size + seg->size > 0xFFFFFFFFull) {
@@ -271,21 +300,24 @@ static bool BuildGroups(WORK *w, std::string *err)
 			}
 		}
 	}
-	// 並べ替える（cseg、dseg、bseg が先） 
-	const char *first[] = { "cseg", "dseg", "bseg" };
+	// 並べ替える（-p に書いたものが先。番号は、使われなかった名前の分も数える） 
 	std::vector<int> order;
-	for (size_t f = 0; f < 3; f++) {
-		std::map<std::string, int>::const_iterator it = idx.find(first[f]);
-		if (it != idx.end()) {
-			order.push_back(it->second);
+	std::vector<bool> listed(found.size(), false);
+	u32 number = 0;
+	for (size_t p = 0; p < cfg->places.size(); p++) {
+		for (size_t k = 0; k < cfg->places[p].segments.size(); k++) {
+			number++;
+			std::map<std::string, int>::const_iterator it = idx.find(cfg->places[p].segments[k]);
+			if ((it != idx.end()) && !listed[it->second]) {
+				listed[it->second] = true;
+				found[it->second].number = number;
+				order.push_back(it->second);
+			}
 		}
 	}
 	for (size_t g = 0; g < found.size(); g++) {
-		bool already = false;
-		for (size_t k = 0; k < order.size(); k++) {
-			if (order[k] == (int)g) { already = true; }
-		}
-		if (!already) {
+		if (!listed[g]) {
+			found[g].number = ++number;
 			order.push_back((int)g);
 		}
 	}
@@ -303,6 +335,38 @@ static bool BuildGroups(WORK *w, std::string *err)
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
+// PlaceClass
+// Desc		: 続けて置くときの順番になるクラスを求める
+// Param	: グループ
+// Return	: CLASS_*
+//--------------------------------------------------------------------------------------------------
+static int PlaceClass(const GROUP *g)
+{
+	if (g->zero) {
+		return (CLASS_ZERO);
+	}
+	if (g->offset) {
+		return (g->bss ? CLASS_OFFSET_BSS : CLASS_OFFSET_DATA);
+	}
+	if (g->bss) {
+		return (CLASS_BSS);
+	}
+	return ((g->flags & HUSEG_FLAG_TEXT) ? CLASS_TEXT : CLASS_DATA);
+}
+//--------------------------------------------------------------------------------------------------
+// ByPlaceOrder
+// Desc		: 続けて置く順に並べるときの比較。クラスの順、同じクラスなら .o に出てきた順
+// Param	: 比べるもの
+//			: 比べるもの
+// Return	: a が先なら true
+//--------------------------------------------------------------------------------------------------
+static bool ByPlaceOrder(const GROUP *a, const GROUP *b)
+{
+	int ca = PlaceClass(a);
+	int cb = PlaceClass(b);
+	return ((ca != cb) ? (ca < cb) : (a->appear < b->appear));
+}
+//--------------------------------------------------------------------------------------------------
 // Place
 // Desc		: セグメントの配置を決める
 // Param	: 作業
@@ -312,6 +376,17 @@ static bool BuildGroups(WORK *w, std::string *err)
 //--------------------------------------------------------------------------------------------------
 static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 {
+	// .o でアドレスが決まっているもの 
+	for (size_t i = 0; i < w->groups.size(); i++) {
+		GROUP *g = &w->groups[i];
+		if (!g->hasOrigin) {
+			continue;
+		}
+		g->placed = true;
+		if ((u64)g->base + g->size > 0x100000000ull) {
+			return (SetError(err, "segment " + g->name + " exceeds 32 bit address"));
+		}
+	}
 	for (size_t p = 0; p < cfg->places.size(); p++) {
 		const LKPLACE *pl = &cfg->places[p];
 		u64 cursor = pl->address;
@@ -321,6 +396,9 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 				continue;		// その名前のセグメントがなければ、何もしない 
 			}
 			GROUP *g = &w->groups[it->second];
+			if (g->hasOrigin) {
+				return (SetError(err, "invalid segment origin (" + g->name + ")"));
+			}
 			if (g->placed) {
 				return (SetError(err, "segment " + g->name + " placement overlapped"));
 			}
@@ -335,10 +413,20 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 			return (SetError(err, "placement " + Hex(pl->address) + " exceeds specified size"));
 		}
 	}
-	u64 cursor = cfg->base;
+	// 残りは、クラスごとにまとめて、.o に出てきた順に、続きに置く。-p で置いたものがあれば、次はその後ろになる。
+	// zero クラスは、ほかの後ろに置く 
+	std::vector<GROUP *> list;
 	for (size_t i = 0; i < w->groups.size(); i++) {
-		GROUP *g = &w->groups[i];
+		list.push_back(&w->groups[i]);
+	}
+	std::sort(list.begin(), list.end(), ByPlaceOrder);
+	u64 cursor = cfg->base;
+	for (size_t i = 0; i < list.size(); i++) {
+		GROUP *g = list[i];
 		if (g->placed) {
+			if (!g->zero) {
+				cursor = (u64)g->base + g->size;
+			}
 			continue;
 		}
 		g->base = (u32)cursor;
@@ -373,6 +461,9 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 static u32 SymbolAddress(const WORK *w, const SYMBOL *s)
 {
 	const LINKOBJ *o = &w->objs[s->obj];
+	if (s->seg < 0) {
+		return (s->offset);
+	}
 	return (w->groups[o->segGroup[s->seg]].base + o->segOffset[s->seg] + s->offset);
 }
 //--------------------------------------------------------------------------------------------------
@@ -407,47 +498,111 @@ static bool SpecialSymbol(const WORK *w, const std::string &name, u32 *value, in
 }
 //--------------------------------------------------------------------------------------------------
 // Target
-// Desc		: リロケーションの参照先の値を求める
+// Desc		: 1つの参照の値を求める
 // Param	: 作業
 //			: 対象の .o の番号
-//			: リロケーション
+//			: セグメント番号（0 は数、HUREL_SEG_EXTERN は外部シンボル）
+//			: オフセット、外部シンボルの番号、または数
 //			: 値の格納先
-//			: 参照先のグループ（絶対アドレスのときは -1）
+//			: 参照先のグループの格納先（数と特殊シンボルは -1）
 //			: エラーメッセージの格納先
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-static bool Target(const WORK *w, int objIndex, const HURELOC *r, u32 *value, int *group, std::string *err)
+static bool Target(const WORK *w, int objIndex, u8 seg, u32 number, u32 *value, int *group, std::string *err)
 {
 	const LINKOBJ *o = &w->objs[objIndex];
-	if ((r->flag == HUREL_FLAG_ABS) && (r->seg == 0)) {
-		*value = r->value;
-		*group = -1;
+	*group = -1;
+	if (seg == 0) {
+		*value = number;
 		return (true);
 	}
-	if (r->seg == HUREL_SEG_EXTERN) {
-		if ((r->value == 0) || (r->value > o->file.externs.size())) {
-			return (SetError(err, o->name + ": extern symbol index out of range: " + Hex(r->value)));
+	if (seg == HUREL_SEG_EXTERN) {
+		if ((number == 0) || (number > o->file.externs.size())) {
+			return (SetError(err, o->name + ": extern symbol index out of range: " + Hex(number)));
 		}
-		const std::string *name = &o->file.externs[r->value - 1];
+		const std::string *name = &o->file.externs[number - 1];
 		std::map<std::string, SYMBOL>::const_iterator it = w->symbols.find(*name);
 		if (it != w->symbols.end()) {
 			*value = SymbolAddress(w, &it->second);
-			*group = w->objs[it->second.obj].segGroup[it->second.seg];
+			if (it->second.seg >= 0) {
+				*group = w->objs[it->second.obj].segGroup[it->second.seg];
+			}
 			return (true);
 		}
-		if (SpecialSymbol(w, *name, value, group)) {
-			*group = -1;		// 特殊シンボルは、gp 相対（種類 0x05）の参照先にはできない
+		int special;
+		if (SpecialSymbol(w, *name, value, &special)) {
 			return (true);
 		}
 		return (SetError(err, o->name + ": undefined symbol: " + *name));
 	}
-	std::map<u32, int>::const_iterator it = o->idToSeg.find(r->seg);
+	std::map<u32, int>::const_iterator it = o->idToSeg.find(seg);
 	if (it == o->idToSeg.end()) {
-		return (SetError(err, o->name + ": relocation refers to unknown segment id: " + Hex(r->seg)));
+		return (SetError(err, o->name + ": relocation refers to unknown segment id: " + Hex(seg)));
 	}
-	int g = o->segGroup[it->second];
-	*value = w->groups[g].base + o->segOffset[it->second] + r->value;
-	*group = g;
+	*group = o->segGroup[it->second];
+	*value = w->groups[*group].base + o->segOffset[it->second] + number;
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// Evaluate
+// Desc		: リロケーションの値を求める
+// Param	: 作業
+//			: 対象の .o の番号
+//			: リロケーション
+//			: 値の格納先
+//			: 参照先のグループの格納先（数、特殊シンボル、計算の手順なら -1）
+//			: エラーメッセージの格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool Evaluate(const WORK *w, int objIndex, const HURELOC *r, u32 *value, int *group, std::string *err)
+{
+	// 16ビットのオフセットに書くとき、offset クラスのシンボルの値は、gp との差 
+	bool relative = (r->kind == HUREL_KIND_DISP16) || (r->kind == HUREL_KIND_HALF);
+	u32 gp = 0;
+	GpBase(w, &gp);
+	if (r->flag != HUREL_FLAG_STORE) {
+		if (!Target(w, objIndex, r->seg, r->value, value, group, err)) {
+			return (false);
+		}
+		*value += r->addend;
+		if (relative && (*group >= 0) && w->groups[*group].offset) {
+			*value -= gp;
+		}
+		return (true);
+	}
+
+	// 計算の手順。値の数が合っていることは、decodeRelocs が確かめている 
+	std::vector<u32> stack;
+	for (size_t i = 0; i < r->terms.size(); i++) {
+		const HUTERM *t = &r->terms[i];
+		if (!t->isOp) {
+			u32 v;
+			if (!Target(w, objIndex, t->code, t->value, &v, group, err)) {
+				return (false);
+			}
+			if (relative && (*group >= 0) && w->groups[*group].offset) {
+				v -= gp;
+			}
+			stack.push_back(v);
+			continue;
+		}
+		HuOperator op = (HuOperator)t->code;
+		std::string e;
+		bool ok;
+		if (isUnaryOperator(op)) {
+			ok = calcUnary(op, &stack.back(), &e);
+		}
+		else {
+			u32 right = stack.back();
+			stack.pop_back();
+			ok = calcBinary(op, stack.back(), right, &stack.back(), &e);
+		}
+		if (!ok) {
+			return (SetError(err, w->objs[objIndex].name + ": " + e));
+		}
+	}
+	*group = -1;
+	*value = stack.back();
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
@@ -462,95 +617,87 @@ static bool Target(const WORK *w, int objIndex, const HURELOC *r, u32 *value, in
 //--------------------------------------------------------------------------------------------------
 static bool Apply(WORK *w, int objIndex, int segIndex, const HURELOC *r, std::string *err)
 {
+	// 書き込み方ごとの、書き換えるビットと、値の範囲。範囲を調べないものは low == high 
+	static const struct {
+		u16			kind;
+		u32			size;		// 書き換える場所のバイト数
+		u32			mask;		// 書き換えるビット（リトルエンディアンで読んだ値）
+		s32			low;
+		s32			high;
+		const char	*error;
+	} Fields[] = {
+		{ HUREL_KIND_BYTE,		1,	0x000000FFu,	-128,		255,		"byte out of range" },
+		{ HUREL_KIND_HALF,		2,	0x0000FFFFu,	-32768,		65535,		"word out of range" },
+		{ HUREL_KIND_WORD32,	4,	0xFFFFFFFFu,	0,			0,			nullptr },
+		{ HUREL_KIND_DISP16,	2,	0x0000FFFFu,	-32768,		32767,		"16 bit offset out of range (zero or gp relative)" },
+		{ HUREL_KIND_LO16,		2,	0x0000FFFFu,	0,			0,			nullptr },
+		{ HUREL_KIND_HI16,		2,	0x0000FFFFu,	0,			0,			nullptr },
+		{ HUREL_KIND_HI1,		2,	0x0000FFFFu,	0,			0,			nullptr },
+		{ HUREL_KIND_IMM5,		2,	0x0000001Fu,	0,			31,			"illegal immediate size" },
+		{ HUREL_KIND_IMM5S,		2,	0x0000001Fu,	-16,		15,			"illegal immediate size" },
+		{ HUREL_KIND_DISP9,		2,	0x000001FFu,	-256,		255,		"relative jump out of range (9 bit)" },
+		{ HUREL_KIND_JAL26,		4,	0xFFFF03FFu,	-0x2000000,	0x1FFFFFF,	"relative jump out of range (26 bit)" },
+	};
 	const LINKOBJ *o = &w->objs[objIndex];
 	const HUSEGMENT *seg = &o->file.segments[segIndex];
 	GROUP *g = &w->groups[o->segGroup[segIndex]];
-	u32 fieldSize = ((r->kind == HUREL_KIND_JAL26) || (r->kind == HUREL_KIND_WORD32)) ? 4 : 2;
-	if ((u64)r->pos + fieldSize > seg->size) {
+	std::string place = seg->name + "+" + Hex(r->pos);
+	size_t f = 0;
+	while (Fields[f].kind != r->kind) {
+		f++;
+		if (f >= sizeof(Fields) / sizeof(Fields[0])) {
+			return (SetError(err, o->name + ": unsupported relocation kind"));
+		}
+	}
+	if ((u64)r->pos + Fields[f].size > seg->size) {
 		return (SetError(err, o->name + ": relocation position outside segment " + seg->name + ": " + Hex(r->pos)));
 	}
 	u8 *p = &g->data[o->segOffset[segIndex] + r->pos];
+	u32 word = 0;
+	for (u32 i = 0; i < Fields[f].size; i++) {
+		word |= (u32)p[i] << (i * 8);
+	}
+	if ((word & Fields[f].mask) != 0) {
+		return (SetError(err, o->name + ": value exists at relocation place (addend not supported): " + place));
+	}
 
 	u32 value;
 	int tgt;
-	if (!Target(w, objIndex, r, &value, &tgt, err)) {
+	if (!Evaluate(w, objIndex, r, &value, &tgt, err)) {
 		return (false);
 	}
-	u32 hw1 = (u32)p[0] | ((u32)p[1] << 8);
-	u32 hw2 = (fieldSize == 4) ? ((u32)p[2] | ((u32)p[3] << 8)) : 0;
-	bool zero;
-	switch (r->kind) {
-	case HUREL_KIND_JAL26:
-		zero = (((hw1 & 0x3FF) | hw2) == 0);
-		break;
-	case HUREL_KIND_WORD32:
-		zero = ((hw1 | hw2) == 0);
-		break;
-	default:
-		zero = (hw1 == 0);
-		break;
+	bool jump = (r->kind == HUREL_KIND_JAL26) || (r->kind == HUREL_KIND_DISP9);
+	if (jump) {
+		value -= g->base + o->segOffset[segIndex] + r->pos;
+		if ((value & 1) != 0) {
+			return (SetError(err, o->name + ": jump target is odd address: " + place));
+		}
 	}
-	if (!zero) {
-		return (SetError(err, o->name + ": value exists at relocation place (addend not supported): " + seg->name + "+" + Hex(r->pos)));
+	// 普通のセグメントのアドレスは、16ビットのオフセットには入らない 
+	if ((r->kind == HUREL_KIND_DISP16) && (tgt >= 0) && !w->groups[tgt].zero && !w->groups[tgt].offset) {
+		return (SetError(err, o->name + ": 16 bit offset (kind 0x05) target is not in a zero/offset class segment: " + place));
+	}
+	if ((Fields[f].low != Fields[f].high) && (((s32)value < Fields[f].low) || ((s32)value > Fields[f].high))) {
+		return (SetError(err, o->name + ": " + Fields[f].error + ": " + place));
 	}
 
 	switch (r->kind) {
-	case HUREL_KIND_HI1: {
-		u32 hi = ((value >> 16) + ((value >> 15) & 1)) & 0xFFFF;
-		p[0] = (u8)hi;
-		p[1] = (u8)(hi >> 8);
+	case HUREL_KIND_HI16:
+		value >>= 16;
 		break;
-	}
-	case HUREL_KIND_LO16:
-		p[0] = (u8)value;
-		p[1] = (u8)(value >> 8);
+	case HUREL_KIND_HI1:
+		value = (value >> 16) + ((value >> 15) & 1);
 		break;
-	case HUREL_KIND_WORD32:
-		p[0] = (u8)value;
-		p[1] = (u8)(value >> 8);
-		p[2] = (u8)(value >> 16);
-		p[3] = (u8)(value >> 24);
+	case HUREL_KIND_JAL26:
+		// 1つ目のハーフワードに上の10ビット、2つ目に下の16ビット 
+		value = ((value >> 16) & 0x3FF) | (value << 16);
 		break;
-	case HUREL_KIND_DISP16: {
-		s32 off;
-		if ((tgt >= 0) && w->groups[tgt].zero) {
-			off = (s32)value;				// 0x0000〜0x7FFF と 0xFFFF8000〜0xFFFFFFFF だけが入る
-		}
-		else if ((tgt >= 0) && w->groups[tgt].offset) {
-			u32 gp;
-			GpBase(w, &gp);
-			off = (s32)(value - gp);
-		}
-		else {
-			return (SetError(err, o->name + ": 16 bit offset (kind 0x05) target is not in a zero/offset class segment: " + seg->name + "+" + Hex(r->pos)));
-		}
-		if ((off < -0x8000) || (off > 0x7FFF)) {
-			return (SetError(err, o->name + ": 16 bit offset out of range (zero or gp relative): " + seg->name + "+" + Hex(r->pos)));
-		}
-		p[0] = (u8)off;
-		p[1] = (u8)((u32)off >> 8);
-		break;
-	}
-	case HUREL_KIND_JAL26: {
-		u32 pc = g->base + o->segOffset[segIndex] + r->pos;
-		s32 disp = (s32)(value - pc);
-		if ((disp & 1) != 0) {
-			return (SetError(err, o->name + ": jump target is odd address: " + seg->name + "+" + Hex(r->pos)));
-		}
-		if ((disp < -0x2000000) || (disp > 0x1FFFFFF)) {
-			return (SetError(err, o->name + ": relative jump out of range (26 bit): " + seg->name + "+" + Hex(r->pos)));
-		}
-		u32 d = (u32)disp;
-		hw1 |= (d >> 16) & 0x3FF;
-		hw2 = d & 0xFFFF;
-		p[0] = (u8)hw1;
-		p[1] = (u8)(hw1 >> 8);
-		p[2] = (u8)hw2;
-		p[3] = (u8)(hw2 >> 8);
-		break;
-	}
 	default:
-		return (SetError(err, o->name + ": unsupported relocation kind"));
+		break;
+	}
+	word |= value & Fields[f].mask;
+	for (u32 i = 0; i < Fields[f].size; i++) {
+		p[i] = (u8)(word >> (i * 8));
 	}
 	return (true);
 }
@@ -564,6 +711,17 @@ void initConfig(LKCONFIG *config)
 	config->stamp = 0;
 	config->noOverlapCheck = false;
 	config->places.clear();
+}
+//--------------------------------------------------------------------------------------------------
+// ByAddress
+// Desc		: 公開シンボルを、アドレスの順に並べるときの比較
+// Param	: 比べるもの（アドレスと名前）
+//			: 比べるもの
+// Return	: a が先なら true
+//--------------------------------------------------------------------------------------------------
+static bool ByAddress(const std::pair<u32, std::string> &a, const std::pair<u32, std::string> &b)
+{
+	return (a.first < b.first);
 }
 //--------------------------------------------------------------------------------------------------
 // link
@@ -589,10 +747,10 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 			return (false);
 		}
 	}
-	if (!BuildLibIndex(&w, err) || !ResolveExterns(&w, err)) {
+	if (!LoadMembers(&w, err) || !ResolveExterns(&w, err)) {
 		return (false);
 	}
-	if (!BuildGroups(&w, err) || !Place(&w, config, err)) {
+	if (!BuildGroups(&w, config, err) || !Place(&w, config, err)) {
 		return (false);
 	}
 
@@ -647,46 +805,51 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 		seg.name = w.groups[g].name;
 		seg.flags = w.groups[g].flags | HUSEG_FLAG_EXE;
 		seg.address = w.groups[g].base;
-		seg.kind = HUSEG_KIND_MAKE(g + 1);
+		seg.kind = HUSEG_KIND_MAKE(w.groups[g].number);
 		seg.extra = 0;
 		seg.size = w.groups[g].size;
 		seg.data = w.groups[g].data;
 		out->segments.push_back(seg);
 	}
-	// 公開シンボルの形: シンボルのセグメントで決める。offset クラスは 0xA6（gp との差とアドレス）、終わりが
-	// 24bit を超えるセグメントは 0xA2（32bit）、それ以外は 0xA0（24bit）
-	u32 gp = 0;
-	GpBase(&w, &gp);
+	// 公開シンボルの形: offset クラスは 0xA6（gp との差とアドレス）、アドレスが 0xFFFF を超えるものは 0xA2（32bit）、
+	// それ以外は 0xA0。並びは、アドレスの順（同じアドレスなら、取り込んだ順）
+	std::vector<std::pair<u32, std::string> > sorted;
 	for (size_t i = 0; i < w.objs.size(); i++) {
 		for (size_t k = 0; k < w.objs[i].file.publics.size(); k++) {
 			const std::string *n = &w.objs[i].file.publics[k].name;
-			const SYMBOL *sy = &w.symbols[*n];
-			u32 addr = SymbolAddress(&w, sy);
-			const GROUP *g = &w.groups[w.objs[sy->obj].segGroup[sy->seg]];
-			HUSYMBOL s;
-			s.name = *n;
-			if (g->offset) {
-				s.attr = HUSYM_ATTR_GP;
-				s.value = addr - gp;
-				s.address = addr;
-			}
-			else if ((addr > 0x00FFFFFFu) || ((g->size != 0) && ((u64)g->base + g->size - 1 > 0x00FFFFFFu))) {
-				s.attr = HUSYM_ATTR_WIDE;
-				s.value = addr;
-			}
-			else {
-				s.value = HUSYM_EXE_MAKE(addr);
-			}
-			out->publics.push_back(s);
-			if (info != nullptr) {
-				LKINFOSYMBOL is;
-				is.name = *n;
-				is.gp = g->offset;
-				is.value = g->offset ? s.value : addr;
-				is.address = addr;
-				is.file = (u32)sy->obj + 1;
-				info->symbols.push_back(is);
-			}
+			sorted.push_back(std::make_pair(SymbolAddress(&w, &w.symbols[*n]), *n));
+		}
+	}
+	std::stable_sort(sorted.begin(), sorted.end(), ByAddress);
+	u32 gp = 0;
+	GpBase(&w, &gp);
+	for (size_t i = 0; i < sorted.size(); i++) {
+		const SYMBOL *sy = &w.symbols[sorted[i].second];
+		u32 addr = sorted[i].first;
+		bool offset = (sy->seg >= 0) && w.groups[w.objs[sy->obj].segGroup[sy->seg]].offset;
+		HUSYMBOL s;
+		s.name = sorted[i].second;
+		if (offset) {
+			s.attr = HUSYM_ATTR_GP;
+			s.value = addr - gp;
+			s.address = addr;
+		}
+		else if (addr > 0xFFFF) {
+			s.attr = HUSYM_ATTR_WIDE;
+			s.value = addr;
+		}
+		else {
+			s.value = HUSYM_EXE_MAKE(addr);
+		}
+		out->publics.push_back(s);
+		if (info != nullptr) {
+			LKINFOSYMBOL is;
+			is.name = s.name;
+			is.gp = offset;
+			is.value = offset ? s.value : addr;
+			is.address = addr;
+			is.file = (u32)sy->obj + 1;
+			info->symbols.push_back(is);
 		}
 	}
 	if (info != nullptr) {
