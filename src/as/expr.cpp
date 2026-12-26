@@ -84,8 +84,8 @@ static bool SetError(std::string *err, const char *msg)
 //--------------------------------------------------------------------------------------------------
 // IsNameTop
 // Desc		: 名前の1文字目に使えるか
-// param	: 文字 
-// return	: 真偽 
+// Param	: 文字 
+// Return	: 真偽 
 //--------------------------------------------------------------------------------------------------
 static bool IsNameTop(char c)
 {
@@ -94,8 +94,8 @@ static bool IsNameTop(char c)
 //--------------------------------------------------------------------------------------------------
 // IsDigit
 // Desc		: 数字か
-// param	: 文字 
-// return	: 真偽 
+// Param	: 文字 
+// Return	: 真偽 
 //--------------------------------------------------------------------------------------------------
 static bool IsDigit(char c)
 {
@@ -836,6 +836,67 @@ static bool ReadLevel(ASCURSOR *cur, int level, int depth, ASVALUE *v, std::stri
 bool readExpr(ASCURSOR *cur, ASVALUE *value, std::string *err)
 {
 	return (ReadLevel(cur, 0, 0, value, err));
+}
+//--------------------------------------------------------------------------------------------------
+// foldTerms
+// Desc		: 計算の手順の中で、数になる部分を、1つの数にまとめる（e1*(2+3) を e1*5 に）
+// Param	: 値
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void foldTerms(ASVALUE *value)
+{
+	std::vector<ASVALUE> stack;
+	std::string err;
+	for (size_t i = 0; i < value->terms.size(); i++) {
+		const ASTERM *t = &value->terms[i];
+		if (!t->isOp) {
+			ASVALUE v;
+			InitValue(&v);
+			v.type = t->type;
+			v.seg = t->seg;
+			v.value = t->value;
+			PushTerm(&v);
+			stack.push_back(v);
+			continue;
+		}
+		if (t->isUnary) {
+			ApplyUnary(t->op, &stack.back(), &err);
+		}
+		else {
+			ASVALUE right = stack.back();
+			stack.pop_back();
+			ApplyBinary(t->op, &stack.back(), &right, &err);
+		}
+		if (stack.back().type == ASTYPE_ABS) {
+			stack.back().terms.clear();
+			PushTerm(&stack.back());
+		}
+	}
+	value->terms = stack[0].terms;
+}
+//--------------------------------------------------------------------------------------------------
+// setNumber
+// Desc		: 値を、数にする
+// Param	: 値
+//			: 数
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void setNumber(ASVALUE *value, u32 number)
+{
+	InitValue(value);
+	value->value = number;
+	PushTerm(value);
+}
+//--------------------------------------------------------------------------------------------------
+// negate
+// Desc		: 符号を反転する（2の補数）
+// Param	: 値（結果も入る）
+//			: エラーの理由
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool negate(ASVALUE *value, std::string *err)
+{
+	return (ApplyUnary(ASOP_NEG, value, err));
 }
 //--------------------------------------------------------------------------------------------------
 // calcTerms

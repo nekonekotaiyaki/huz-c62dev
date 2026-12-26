@@ -32,7 +32,7 @@ static std::string Hex(const std::vector<u8> *v)
 static bool Assemble(const std::string &src, HUFILE *out, std::string *err)
 {
 	Assembler a;
-	ASCONFIG c = { false, false, 0 };
+	ASCONFIG c = { false, false, false, 0 };
 	bool ok = a.assemble(&src, &c, out);
 	err->clear();
 	if (!ok) {
@@ -192,14 +192,135 @@ static void testInstruction(void)
 		{ "add r1,r2,r3",			"1:illegal operand" },
 		{ "movhi $12,r1,r2",		"1:illegal addressing mode" },
 		{ "bogus r1",				"1:bad opecode" },
-		// 命令の展開は、まだない
-		{ "mov #16,r1",				"1:not supported yet (macro expansion)" },
-		{ "mov #e,r1",				"1:not supported yet (macro expansion)" },
 	};
 	for (size_t i = 0; i < sizeof(Table) / sizeof(Table[0]); i++) {
 		std::string src = std::string("\t") + Table[i].src + "\n\textern e\n";
 		CHECK_STR(Bytes(src), Table[i].bytes);
 	}
+}
+
+// 命令の展開（FXAS.TXT の第6章）。期待する値は、展開した後の命令を書いて、アセンブルしたもの
+static void testMacro(void)
+{
+	static const struct {
+		const char	*src;
+		const char	*expand;	// | は行の区切り。! で始まるものは、エラー
+	} Table[] = {
+		// 6.1 と 6.3 の mov
+		{ "mov #$7fff,rg0",			"movea #$7fff,zero,rg0" },
+		{ "mov #$1fff0000,rg0",		"movhi #$1fff,zero,rg0" },
+		{ "mov #$7fffffff,rg0",		"movhi #$8000,zero,rg0|movea #$ffff,rg0,rg0" },
+		{ "mov #e,rg0",				"movhi #hi1(e),zero,rg0|movea #lo(e),rg0,rg0" },
+		{ "mov #late,rg0",			"movhi #0,zero,rg0|movea #7,rg0,rg0" },		// 後ろで決まる数は、32ビットの形
+		{ "mov #1.5,rg0",			"movhi #$3fc0,zero,rg0" },
+		{ "mov e,rg0",				"movhi #hi1(e),zero,at|ld.w lo(e)(at),rg0" },
+		{ "mov.uh e,rg0",			"movhi #hi1(e),zero,at|ld.h lo(e)(at),rg0|andi #$ffff,rg0,rg0" },
+		{ "mov z,rg0",				"ld.w z(zero),rg0" },
+		{ "mov.b rg0,g",			"st.b rg0,g(gp)" },
+		{ "mov $8000,rg0",			"movhi #1,zero,at|ld.w -$8000(at),rg0" },
+		{ "mov.h rg1,2(rg0-)",		"st.h rg1,2(rg0)|add #-2,rg0" },
+		{ "mov.ub 1[+rg0],rg1",		"add #1,rg0|ld.b 1(rg0),rg1|andi #$ff,rg1,rg1" },
+		{ "mov.w 4[e],rg0",			"movhi #hi1(e),zero,at|ld.w lo(e)(at),at|ld.w 4(at),rg0" },
+		{ "mov.w rg0,[e]",			"movhi #hi1(e),zero,at|ld.w lo(e)(at),at|st.w rg0,0(at)" },
+		{ "mov.h #e,2(rg0)",		"movea #e,zero,at|st.h at,2(rg0)" },
+		{ "mov.w #40000,z",			"movhi #1,zero,at|movea #40000,at,at|st.w at,z(zero)" },
+		{ "mov.b rg0,rg1",			"mov rg0,rg1|shl #24,rg1|sar #24,rg1" },
+		{ "mov.uh rg0,rg1",			"andi #$ffff,rg0,rg1" },
+		{ "mov eipc,rg0",			"stsr eipc,rg0" },
+		{ "mov rg0,eipc",			"ldsr rg0,eipc" },
+		{ "lea e,rg0",				"movhi #hi1(e),zero,rg0|movea #lo(e),rg0,rg0" },
+		{ "lea z,rg0",				"movea #z,zero,rg0" },
+		{ "lea 4(sp),rg0",			"movea #4,sp,rg0" },
+		{ "lea #32768,rg0",			"movhi #1,zero,rg0|movea #32768,rg0,rg0" },
+		// 6.1 と 6.4 の計算
+		{ "add #$7fff,rg0",			"addi #$7fff,rg0,rg0" },
+		{ "add #$12345,rg0",		"movhi #1,zero,at|movea #$2345,at,at|add at,rg0" },
+		{ "add rg0",				"add #1,rg0" },
+		{ "add.ub rg0,4(rg1)",		"ld.b 4(rg1),at|andi #$ff,at,at|add rg0,at|st.b at,4(rg1)" },
+		{ "add.s 0(rg0),rg1",		"ld.w 0(rg0),at|addf.s at,rg1" },
+		{ "add.w #e,z",				"ld.w z(zero),at|addi #e,at,at|st.w at,z(zero)" },
+		{ "add.b #e,(rg0+)",		"ld.b (rg0),at|add #0,at|st.b at,(rg0)|add #1,rg0" },
+		{ "sub #15,rg0",			"add #-15,rg0" },
+		{ "sub #32768,rg0",			"addi #-32768,rg0,rg0" },
+		{ "sub #-32768,rg0",		"movea #-32768,zero,at|sub at,rg0" },
+		{ "cmp #$7fff,rg0",			"movea #$7fff,zero,at|cmp at,rg0" },
+		{ "cmp rg0,(rg1+)",			"ld.w (rg1),at|add #4,rg1|cmp rg0,at" },		// 比べた後に、フラグを変えない
+		{ "and #65535,rg0",			"andi #65535,rg0,rg0" },
+		{ "or #-1,rg0",				"mov #-1,at|or at,rg0" },
+		{ "xor.h #3,2(rg0)",		"ld.h 2(rg0),at|xori #3,at,at|st.h at,2(rg0)" },
+		{ "mul #3,rg0",				"mov #3,at|mul at,rg0" },
+		{ "shr rg0",				"shr #1,rg0" },
+		{ "inc rg0",				"add #1,rg0" },
+		{ "dec rg0",				"add #-1,rg0" },
+		{ "neg rg0,rg1",			"not rg0,rg1|add #1,rg1" },
+		{ "ld.ub 1(rg0),rg1",		"ld.b 1(rg0),rg1|andi #$ff,rg1,rg1" },
+		{ "in.uh 2(rg0),rg1",		"in.h 2(rg0),rg1" },
+		{ "setfge rg0",				"setf #14,rg0" },
+		{ "call e",					"jal e" },
+		{ "jeq e",					"bne .+6|jr e" },
+		{ "jvc e",					"bvs .+6|jr e" },
+		{ "jlt .",					"bge .+6|jr .-2" },
+		// 使えない形
+		{ "add.b rg0,rg1",			"!register operation is not word size" },
+		{ "mov 4(rg0),4(rg1)",		"!illegal addressing mode" },
+		{ "mov #5,e",				"!illegal addressing mode" },
+		{ "add rg0,e",				"!illegal addressing mode" },
+		{ "ld.w e,rg0",				"!illegal addressing mode" },
+		{ "mul #3,4(rg0)",			"!illegal addressing mode" },
+		{ "add.b #16,4(rg0)",		"!immediate bit field over" },
+		{ "mov 40000(rg0),rg1",		"!relative word out of range" },
+		{ "mov at,e",				"!register at is used by macro expansion" },
+		{ "add 4(rg0),at",			"!register at is used by macro expansion" },
+		{ "ld (rg0),rg1",			"!bad opecode" },
+		{ "add.x rg0,rg1",			"!bad opecode" },
+		{ "push rg0",				"!not supported yet" },
+	};
+	static const char *Pre = "\textern e\n\t.zextern z\n\t.zextern[gp] g\n";
+	static const char *Post = "late equ 7\n";
+	for (size_t i = 0; i < sizeof(Table) / sizeof(Table[0]); i++) {
+		std::string want = Table[i].expand;
+		std::string src = std::string(Pre) + "\t" + Table[i].src + "\n" + Post;
+		if (want[0] == '!') {
+			CHECK_STR(Bytes(src), "4:" + want.substr(1));
+			continue;
+		}
+		// add.b #外部シンボル は、展開後の命令としては書けない。リロケーションは、下で調べる 
+		std::string expand = std::string(Pre) + "\t";
+		for (size_t k = 0; k < want.size(); k++) {
+			expand += (want[k] == '|') ? std::string("\n\t") : std::string(1, want[k]);
+		}
+		expand += std::string("\n") + Post;
+		CHECK_STR(Bytes(src), Bytes(expand));
+		if (std::string(Table[i].src).find("add.b #e") != 0) {
+			CHECK_STR(Relocs(src), Relocs(expand));
+		}
+	}
+	CHECK_STR(Relocs(std::string(Pre) + "\tadd.b #e,(rg0+)\n"), "0004" "800019FF0001" "0000");
+	CHECK_STR(Relocs(std::string(Pre) + "\tmov #z,rg0\n"), "0002" "800010FF0001" "0000");		// ゼロページは lo
+	CHECK_STR(Relocs(std::string(Pre) + "\tmov #g,rg0\n"), "0002" "800001FF0001" "0000");
+
+	// 自分で定義した、zero と offset クラスのセグメントのラベル 
+	CHECK_STR(Bytes("\tnop\n\tmov z,rg0\n\tmov g,rg0\n\tseg zseg\nz:\tds 4\n\tseg gbseg\ng:\tds 4\n").substr(0, 4), "009A");
+	CHECK_STR(Relocs("\tseg zseg\nz:\tds 4\n\tseg gbseg\ng:\tds 4\n\tseg cseg\n\tmov z,rg0\n\tmov g,rg0\n"),
+		"0002" "800005040000" "0004" "800005060000" "0000");
+	CHECK_STR(Bytes("\t.zextern[gp z\n"), "1:illegal operand");
+}
+
+// -z。届かない条件分岐を広げる
+static void testLongBranch(void)
+{
+	Assembler a;
+	HUFILE f;
+	ASCONFIG c = { false, true, false, 0 };
+	std::string src = "\tbz x\n\tbz x\n\tds 252\nx:\n\tds 256\n\tbr x\n\tbr x\n";
+	CHECK(a.assemble(&src, &c, &f));
+	// 1つ目は 6 バイトに広がる。2つ目は、届くので 2 バイトのまま 
+	std::string hex = Hex(&f.segments[0].data);
+	CHECK_STR(hex.substr(0, 16), "069400A80201" "FE84");
+	CHECK_STR(hex.substr((8 + 252 + 256) * 2, 12), "008B" "FFABFEFE");
+
+	c.longBranch = false;
+	CHECK(!a.assemble(&src, &c, &f));
 }
 
 static void testLabel(void)
@@ -370,7 +491,7 @@ static void testOption(void)
 {
 	Assembler a;
 	HUFILE f;
-	ASCONFIG c = { true, true, 0x12345678 };
+	ASCONFIG c = { true, false, true, 0x12345678 };
 	std::string src = "\tdw zz\n\tdb \"\\n\"\n";
 	CHECK(a.assemble(&src, &c, &f));
 	CHECK(f.stamp == 0x12345678);
@@ -416,6 +537,8 @@ int main(void)
 	testNumber();
 	testExpr();
 	testInstruction();
+	testMacro();
+	testLongBranch();
 	testLabel();
 	testData();
 	testSegment();

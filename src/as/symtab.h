@@ -36,6 +36,7 @@ struct ASSYMBOL {
 	u32				value;
 	bool			isPublic;	// 外部から見える（.globl、.public、::）
 	bool			isExtern;	// なければ、外部のシンボルとして扱う（.globl、.extrn、-u）
+	int				baseReg;	// .zextern のシンボルの、もとになるレジスタ。ほかは -1
 	bool			ready;		// .set の値が、このパスでもう決まっているか
 	u32				externNo;	// 外部シンボルの番号（1から）。まだなら 0
 };

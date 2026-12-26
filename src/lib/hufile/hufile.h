@@ -158,7 +158,7 @@ struct HUFILE {
 //       0x89、演算子(1バイト)                 計算する。番号は as/expr.h の AsOperator
 //       0x88、種類(1バイト)                   結果を書き込む
 //   ほかの種類（上と同じく、fxas で確かめた）:
-//     0x00 8ビット、0x01 16ビット、0x11 hi（上位16ビット）、0x18 命令の下5ビット（即値）、0x1A 条件分岐の9ビット相対
+//     0x00 8ビット、0x01 16ビット、0x11 hi（上位16ビット）、0x18 命令の下5ビット（即値。符号なし）、0x19 同じ（符号付き。mov、add、cmp）、0x1A 条件分岐の9ビット相対
 //     0x1A、0x1B は、セグメント番号が 0 なら絶対アドレス
 // 【CAUTION】
 //   - 種類 0x03 の意味は、使われ方（データの中身）からの推測
@@ -186,6 +186,7 @@ struct HUFILE {
 #define	HUREL_KIND_HI16			(0x11)
 #define	HUREL_KIND_HI1			(0x17)
 #define	HUREL_KIND_IMM5			(0x18)
+#define	HUREL_KIND_IMM5S		(0x19)
 #define	HUREL_KIND_DISP9		(0x1A)
 #define	HUREL_KIND_JAL26		(0x1B)
 
