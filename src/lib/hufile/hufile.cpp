@@ -394,7 +394,9 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 	PutBe32(p + HDR_STAMP, file->stamp);
 	PutBe32(p + HDR_SEG_COUNT, segCount);
 	PutBe32(p + HDR_PUB_COUNT, (u32)file->publics.size());
-	PutBe32(p + HDR_PUB_OFFSET, pubOffset);
+	// 公開シンボルがなければ、位置も 0（実物の fxas の .o で確認。.ex は見ていないので、今までどおり） 
+	bool noPublic = (file->publics.empty() && (file->kind == HUKIND_OBJ));
+	PutBe32(p + HDR_PUB_OFFSET, noPublic ? 0 : pubOffset);
 	PutBe32(p + HDR_PUB_SIZE, pubSize);
 	PutBe32(p + HDR_PUB_STR_SIZE, pubStrSize);
 	PutBe32(p + HDR_EXT_COUNT, (u32)file->externs.size());

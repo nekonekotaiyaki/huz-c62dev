@@ -54,7 +54,7 @@
 //   - コマンドデータ（リロケーション）は、HUSEGMENT では生のバイトで持つ。解釈は decodeRelocs（範囲は下の説明）
 //   - デバッグ情報の中身も、ここでは解釈しない
 //   - .ex の 0xA2、0xA6 の2バイト目は、実物ではすべて 0x00 だった。0x00 でなければ、読み込みでエラーにする
-//   - 公開シンボル数が0のときの、表の位置は、見ていない（書き出しは、その時点の位置）
+//   - 公開シンボル数が0のとき、.o の表の位置は 0（実物の fxas で確認）。.ex は、見ていない（書き出しは、その時点の位置）
 //--------------------------------------------------------------------------------------------------
 #ifndef	__C62DEV_HUFILE_H__
 #define	__C62DEV_HUFILE_H__
@@ -150,23 +150,43 @@ struct HUFILE {
 //          どちらかは参照先のセグメントのクラスで決まる。fxcc の zero、near の実物で確認した）
 //     0x10 lo（下位16ビット。movea、ld、st のオフセット）、0x17 hi1（上位16ビット+ビット15。movhi）
 //     0x1B jal の26ビット相対
-//   上のほかの記録（フラグ 0x82、0x84、0x88、0x89 など。式の形に見える）は、解釈しない。decodeRelocs は失敗する
+//   式の記録（実物の fxas に、いろいろな式を通して確かめた。decodeRelocs は、まだ解釈しない。失敗にする）:
+//     0x82、種類(1バイト)、外部シンボル番号(2バイト)、足す数(2バイト。符号付き)。0x83 は、足す数が4バイト
+//     計算の手順。後置の並びで、最後に必ず 0x88 が来る。1つの式が、位置を進める量なしで続く:
+//       0x84、セグメント番号、値(2バイト)     値を積む。セグメント番号は、0 なら数、0xFF なら外部シンボル（値は番号）
+//       0x85、セグメント番号、値(4バイト)     同じ。値が 0xFFFF を超えるとき
+//       0x89、演算子(1バイト)                 計算する。番号は as/expr.h の AsOperator
+//       0x88、種類(1バイト)                   結果を書き込む
+//   ほかの種類（上と同じく、fxas で確かめた）:
+//     0x00 8ビット、0x01 16ビット、0x11 hi（上位16ビット）、0x18 命令の下5ビット（即値）、0x1A 条件分岐の9ビット相対
+//     0x1A、0x1B は、セグメント番号が 0 なら絶対アドレス
 // 【CAUTION】
 //   - 種類 0x03 の意味は、使われ方（データの中身）からの推測
 //   - 種類 0x05 は、fxcc の zero、near、#pragma defseg の実物（zero、offset クラスのセグメントを参照する ld、st）に
 //     現れることを確認した。値の作り方（zero は絶対アドレス、offset は gp からの差）は、FXLK.TXT と FXAS.TXT からの推測
 //   - 0x81 の絶対アドレスは、_STARTUP.O の jal（0xFFF0000C）だけが実物
 //   - 0x81 で外部シンボル（0xFF）を指すもの、同じ位置に記録が2つあるもの、進めた後に記録がないものは、見ていない（失敗にする）
-//   - 外部シンボルの足し算（シンボル+定数）は、書き換える場所に入っている値だと思われるが、確認していない
+//   - 書き換える場所に入っている値は、fxas の出力ではすべて 0。シンボルに足す数は、0x82 か 0x83 の記録に入る
 
 #define	HUREL_FLAG_REF			(0x80)
 #define	HUREL_FLAG_ABS			(0x81)		// 4バイトの値。seg が 0 なら絶対アドレス、それ以外はセグメント内のオフセット
+#define	HUREL_FLAG_ADD16		(0x82)		// 外部シンボル + 16ビットの数
+#define	HUREL_FLAG_ADD32		(0x83)		// 外部シンボル + 32ビットの数
+#define	HUREL_FLAG_PUSH16		(0x84)		// 計算の手順: 値を積む
+#define	HUREL_FLAG_PUSH32		(0x85)
+#define	HUREL_FLAG_STORE		(0x88)		// 計算の手順: 書き込む
+#define	HUREL_FLAG_OP			(0x89)		// 計算の手順: 演算子
 #define	HUREL_ADVANCE_MAX		(0x7FFF)	// 1回で進められる位置の最大
 #define	HUREL_SEG_EXTERN		(0xFF)
+#define	HUREL_KIND_BYTE			(0x00)
+#define	HUREL_KIND_HALF			(0x01)
 #define	HUREL_KIND_WORD32		(0x03)
 #define	HUREL_KIND_DISP16		(0x05)
 #define	HUREL_KIND_LO16			(0x10)
+#define	HUREL_KIND_HI16			(0x11)
 #define	HUREL_KIND_HI1			(0x17)
+#define	HUREL_KIND_IMM5			(0x18)
+#define	HUREL_KIND_DISP9		(0x1A)
 #define	HUREL_KIND_JAL26		(0x1B)
 
 struct HURELOC {
