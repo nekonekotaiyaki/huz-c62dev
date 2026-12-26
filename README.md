@@ -3,6 +3,6 @@ devtools for Huz on HuC62 chipsets Emulation System
 
 ## License
 
-GNU General Public License v3.0 (GPLv3)B‘S•¶‚Í [`LICENSE`](./LICENSE) ‚ğQÆ‚µ‚Ä‚­‚¾‚³‚¢B
+GNU General Public License v3.0 (GPLv3)ã€‚å…¨æ–‡ã¯ [`LICENSE`](./LICENSE) ã‚’å‚ç…§ã—ã¦ãã ã•ã„ã€‚
 
 (C)2026 Huz Project

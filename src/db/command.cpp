@@ -3,6 +3,7 @@
 // Desc		: huzdb のコマンド
 //--------------------------------------------------------------------------------------------------
 #include "command.h"
+#include "console.h"
 #include <signal.h>
 #include <string.h>
 #include <chrono>
@@ -12,6 +13,10 @@
 #define	DUMP_CHUNK			(0x1000)		// 1回に読む量。CTRL+C で、途中で止められるように分ける
 #define	WAIT_STEP			(100)
 #define	STOP_TIMEOUT		(3000)			// CTRL+C のあと、止まるのを待つ時間（ミリ秒）
+#define	MAIN_SP				(0x7E00)		// main から始めるときの sp（ゼロページの終わり）
+#define	END_ADDRESS			(0x7EB0)		// main の戻り先。ROM のモニタの作業領域の、空いている所
+#define	TRAP_BREAK			(0x601F)		// trap $1F
+#define	TRAP_SIZE			(2)
 #define	SYMBOL_START		"__start"
 #define	SYMBOL_MAIN			"main"
 
@@ -19,9 +24,6 @@ namespace c62dev {
 namespace db {
 
 static volatile sig_atomic_t sInterrupt = 0;
-
-// main から始めるときの sp（ゼロページの終わり）
-static const u32 sMainSp = 0x7E00;
 
 //--------------------------------------------------------------------------------------------------
 // Split
@@ -138,6 +140,7 @@ Command::Command(Target *target, FILE *out)
 	mTarget = target;
 	mOut = out;
 
+	mMain = 0;
 	mDumpAddress = 0;
 	mFailed = false;
 	mLineOpen = false;
@@ -376,19 +379,39 @@ void Command::Dump(u32 unit, const std::vector<std::string> *args)
 //--------------------------------------------------------------------------------------------------
 // FindEntry
 // Desc		: プログラムの先頭を探す。__start、なければ main
-// Param	: アドレスの格納先
-//			: sp の格納先。変えなくてよければ nullptr が入る
+// Param	: 始め方の格納先
 // Return	: あれば true
 //--------------------------------------------------------------------------------------------------
-bool Command::FindEntry(u32 *address, const u32 **sp) const
+bool Command::FindEntry(TARGETSTART *start) const
 {
-	*sp = nullptr;
-	if (mSymbols.find(SYMBOL_START, address)) {
+	start->isMain = false;
+	start->sp = 0;
+	start->lp = 0;
+	if (mSymbols.find(SYMBOL_START, &start->address)) {
 		return (true);
 	}
 	// スタートアップをリンクしていないプログラム 
-	*sp = &sMainSp;
-	return (mSymbols.find(SYMBOL_MAIN, address));
+	start->isMain = true;
+	start->sp = MAIN_SP;
+	start->lp = END_ADDRESS;
+	return (mSymbols.find(SYMBOL_MAIN, &start->address));
+}
+//--------------------------------------------------------------------------------------------------
+// Prepare
+// Desc		: 次の g で、指定した始め方で動くようにする。main からなら、main が終わったときに止まるようにする
+// Param	: 始め方
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::Prepare(const TARGETSTART *start)
+{
+	if (start->isMain) {
+		const u8 code[TRAP_SIZE] = { (u8)(TRAP_BREAK & 0xFF), (u8)(TRAP_BREAK >> 8) };
+		if (!mTarget->writeMemory(END_ADDRESS, code, sizeof(code))) {
+			return (false);
+		}
+		mMain = start->address;
+	}
+	return (mTarget->prepare(start));
 }
 //--------------------------------------------------------------------------------------------------
 // ReadProgram
@@ -456,9 +479,8 @@ void Command::ReadProgram(bool isProgram, bool isSymbol, const std::vector<std::
 	}
 	if (isProgram && isSymbol) {
 		// 次の g で、先頭から動くようにする。先頭が分からなければ、そのまま 
-		u32 address;
-		const u32 *sp;
-		if (FindEntry(&address, &sp) && !mTarget->prepare(address, sp)) {
+		TARGETSTART start;
+		if (FindEntry(&start) && !Prepare(&start)) {
 			Error(mTarget->error());
 		}
 	}
@@ -506,28 +528,29 @@ void Command::ReadBinary(const std::vector<std::string> *args)
 //--------------------------------------------------------------------------------------------------
 void Command::Go(bool isRun, const std::vector<std::string> *args)
 {
-	u32 address = 0;
-	const u32 *sp = nullptr;
+	TARGETSTART start = { 0, false, 0, 0 };
 	if (args->size() > 1) {
 		Error("Bad parameter");
 		return;
 	}
 	if (!args->empty()) {
-		if (!ParseAddress((*args)[0], &address)) {
+		if (!ParseAddress((*args)[0], &start.address)) {
 			return;
 		}
 	}
-	else if (isRun && !FindEntry(&address, &sp)) {
+	else if (isRun && !FindEntry(&start)) {
 		Error("undefined symbol [" SYMBOL_MAIN "]");
 		return;
 	}
-	if ((address & 1) != 0) {
+	if ((start.address & 1) != 0) {
 		Error("Bad parameter");
 		return;
 	}
 	takeInterrupt();
+	mDecoder.flush();
 	mLineOpen = false;
-	if (!((!isRun && args->empty()) ? mTarget->resume() : mTarget->run(address, sp))) {
+	bool isResume = !isRun && args->empty();
+	if ((!isResume && !Prepare(&start)) || !mTarget->resume()) {
 		Error(mTarget->error());
 		return;
 	}
@@ -554,17 +577,48 @@ void Command::Go(bool isRun, const std::vector<std::string> *args)
 			return;
 		}
 	}
+	std::string rest = mDecoder.flush();
+	if (!rest.empty()) {
+		printUtf8(mOut, rest);
+		mLineOpen = true;
+	}
 	if (mLineOpen) {
 		fputc('\n', mOut);
 		mLineOpen = false;
 	}
-	fprintf(mOut, "%s\n", statusText(status).c_str());
+	if (!PrintStop(status)) {
+		Error(mTarget->error());
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// PrintStop
+// Desc		: 止まった理由と、PC を表示する。main が終わったのなら、PC を main に戻す（FXDB と同じ）
+// Param	: 止まった理由
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::PrintStop(u32 status)
+{
 	TARGETREGS regs;
 	if (!mTarget->readRegs(&regs)) {
-		Error(mTarget->error());
-		return;
+		return (false);
+	}
+	// PC は、trap の次を指している 
+	if ((status == TARGET_STATUS_SOFTBREAK) && (regs.pc == END_ADDRESS + TRAP_SIZE)) {
+		fprintf(mOut, "Program end.\n");
+		regs.pc = mMain;
+		TARGETSTART start = { mMain, true, MAIN_SP, END_ADDRESS };
+		if (!mTarget->prepare(&start)) {
+			return (false);
+		}
+	}
+	else if ((status >= TARGET_STATUS_BRK_FIRST) && (status <= TARGET_STATUS_BRK_LAST)) {
+		fprintf(mOut, "Break #%u at %08x\n", status - TARGET_STATUS_BRK_FIRST, regs.pc - TRAP_SIZE);
+	}
+	else {
+		fprintf(mOut, "%s\n", statusText(status).c_str());
 	}
 	fprintf(mOut, "pc  = %08X\n", regs.pc);
+	return (true);
 }
 //--------------------------------------------------------------------------------------------------
 // PrintSymbols
@@ -626,12 +680,11 @@ void Command::PrintRegs()
 //--------------------------------------------------------------------------------------------------
 void Command::PrintText()
 {
-	std::string text = mTarget->takeText();
+	std::string text = mDecoder.convert(mTarget->takeText());
 	if (text.empty()) {
 		return;
 	}
-	fwrite(text.data(), 1, text.size(), mOut);
-	fflush(mOut);
+	printUtf8(mOut, text);
 	mLineOpen = (text.back() != '\n');
 }
 //--------------------------------------------------------------------------------------------------

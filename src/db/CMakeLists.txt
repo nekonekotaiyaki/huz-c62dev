@@ -6,6 +6,10 @@ add_library(c62dev_db STATIC
 	huzlink.cpp
 	hostfile.h
 	hostfile.cpp
+	sjis.h
+	sjis.cpp
+	console.h
+	console.cpp
 	symbol.h
 	symbol.cpp
 	target.h
@@ -26,6 +30,11 @@ target_link_libraries(c62dev_db PUBLIC
 if(WIN32)
 	target_link_libraries(c62dev_db PUBLIC
 		ws2_32
+	)
+else()
+	find_package(Iconv REQUIRED)
+	target_link_libraries(c62dev_db PUBLIC
+		Iconv::Iconv
 	)
 endif()
 

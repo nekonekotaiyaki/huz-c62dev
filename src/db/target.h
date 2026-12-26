@@ -25,7 +25,19 @@
 #define	TARGET_CTX_SIZE			(0xA8)
 #define	TARGET_REG_COUNT		(32)
 #define	TARGET_REG_SP			(3)
+#define	TARGET_REG_LP			(31)
 #define	TARGET_STATUS_KEYBREAK	(0x01)
+#define	TARGET_STATUS_SOFTBREAK	(0x07)		// trap $1F
+#define	TARGET_STATUS_BRK_FIRST	(0x12)		// trap $10
+#define	TARGET_STATUS_BRK_LAST	(0x19)		// trap $17
+
+// プログラムの始め方
+struct TARGETSTART {
+	u32		address;
+	bool	isMain;		// main から始める。sp と lp も決める
+	u32		sp;
+	u32		lp;
+};
 
 namespace c62dev {
 namespace db {
@@ -49,11 +61,12 @@ public:
 	bool readRegs(TARGETREGS *regs);
 	bool stop();
 
-	// 次の resume で、address から動くようにする（まだ動かさない）。sp が nullptr でなければ、スタックポインタも変える
-	bool prepare(u32 address, const u32 *sp = nullptr);
+	// 次の resume で、start のとおりに動くようにする（まだ動かさない）
+	bool prepare(const TARGETSTART *start);
 
-	// 実行する。sp が nullptr でなければ、スタックポインタも変える。resume は、止まった所から続ける
-	bool run(u32 address, const u32 *sp = nullptr);
+	// 実行する。resume は、止まった所から続ける
+	bool run(const TARGETSTART *start);
+	bool run(u32 address);
 	bool resume();
 
 	// 動いているプログラムが止まるのを、最大 timeout ミリ秒待つ。止まったら、*status に理由。まだなら *status は 0
@@ -81,6 +94,8 @@ private:
 	bool RecvWord(u32 *value);
 	bool RecvString(std::string *text);
 	bool SendWord(u32 value);
+	bool ReadContext(u8 *ctx);
+	bool WriteContext(const u8 *ctx);
 	bool Request(u8 no);
 	bool RequestOpen();
 	bool RequestRead();
