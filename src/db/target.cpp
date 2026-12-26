@@ -64,7 +64,7 @@ static void PutWord(u8 *p, u32 v)
 }
 //--------------------------------------------------------------------------------------------------
 // statusText
-// Desc		: 止まった理由の表示
+// Desc		: 止まった理由の表示。FXDB.TXT にないものは、FXDB.EXE の中の文字列に合わせた
 // Param	: 実行ステータス（PIO.TXT）
 // Return	: 文字列
 //--------------------------------------------------------------------------------------------------
@@ -73,6 +73,9 @@ std::string statusText(u32 status)
 	switch (status) {
 	case 0x01:	return ("key break");
 	case 0x02:	return ("trace");
+	case 0x04:	return ("double exception");
+	case 0x05:	return ("address trap");
+	case 0x06:	return ("trap");
 	case 0x07:	return ("soft break");
 	case 0x08:	return ("opecode error");
 	case 0x09:	return ("zero divide");
@@ -164,7 +167,7 @@ bool Target::writeMemory(u32 address, const u8 *data, u32 size)
 bool Target::readRegs(TARGETREGS *regs)
 {
 	u8 ctx[TARGET_CTX_SIZE];
-	if (!stop() || !SendCommand(CMD_CTX_READ) || !Recv(ctx, sizeof(ctx))) {
+	if (!ReadContext(ctx)) {
 		return (false);
 	}
 	for (u32 i = 0; i < TARGET_REG_COUNT; i++) {
@@ -201,40 +204,44 @@ bool Target::stop()
 }
 //--------------------------------------------------------------------------------------------------
 // prepare
-// Desc		: 次に再開したとき、指定したアドレスから動くようにする
-// Param	: アドレス
-//			: スタックポインタ。変えないなら nullptr
+// Desc		: 次に再開したとき、指定した始め方で動くようにする
+// Param	: 始め方
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-bool Target::prepare(u32 address, const u32 *sp)
+bool Target::prepare(const TARGETSTART *start)
 {
 	u8 ctx[TARGET_CTX_SIZE];
-	if (!stop() || !SendCommand(CMD_CTX_READ) || !Recv(ctx, sizeof(ctx)) || !SendCommand(CMD_BEFORE_RUN)) {
+	if (!ReadContext(ctx) || !SendCommand(CMD_BEFORE_RUN)) {
 		return (false);
 	}
-	PutWord(ctx + CTX_PC, address);
+	PutWord(ctx + CTX_PC, start->address);
 	PutWord(ctx + CTX_PSW, RUN_PSW);
-	if (sp != nullptr) {
-		PutWord(ctx + TARGET_REG_SP * 4, *sp);
+	if (start->isMain) {
+		PutWord(ctx + TARGET_REG_SP * 4, start->sp);
+		PutWord(ctx + TARGET_REG_LP * 4, start->lp);
 	}
-	if (!SendCommand(CMD_CTX_WRITE)) {
-		return (false);
-	}
-	if (!mLink->send(ctx, sizeof(ctx))) {
-		return (Fail("connection closed"));
-	}
-	return (true);
+	return (WriteContext(ctx));
 }
 //--------------------------------------------------------------------------------------------------
 // run
-// Desc		: 指定したアドレスから実行する
-// Param	: アドレス
-//			: スタックポインタ。変えないなら nullptr
+// Desc		: 指定した始め方で実行する
+// Param	: 始め方
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-bool Target::run(u32 address, const u32 *sp)
+bool Target::run(const TARGETSTART *start)
 {
-	return (prepare(address, sp) && resume());
+	return (prepare(start) && resume());
+}
+//--------------------------------------------------------------------------------------------------
+// run
+// Desc		: 指定したアドレスから実行する。sp と lp は変えない
+// Param	: アドレス
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::run(u32 address)
+{
+	TARGETSTART start = { address, false, 0, 0 };
+	return (run(&start));
 }
 //--------------------------------------------------------------------------------------------------
 // resume
@@ -465,6 +472,29 @@ bool Target::SendWord(u32 value)
 	u8 b[4];
 	PutWord(b, value);
 	return (mLink->send(b, sizeof(b)) || Fail("connection closed"));
+}
+//--------------------------------------------------------------------------------------------------
+// ReadContext
+// Desc		: レジスタの 0xA8 バイトを、そのまま読む
+// Param	: 格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::ReadContext(u8 *ctx)
+{
+	return (stop() && SendCommand(CMD_CTX_READ) && Recv(ctx, TARGET_CTX_SIZE));
+}
+//--------------------------------------------------------------------------------------------------
+// WriteContext
+// Desc		: レジスタの 0xA8 バイトを、そのまま書く
+// Param	: 値
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::WriteContext(const u8 *ctx)
+{
+	if (!SendCommand(CMD_CTX_WRITE)) {
+		return (false);
+	}
+	return (mLink->send(ctx, TARGET_CTX_SIZE) || Fail("connection closed"));
 }
 //--------------------------------------------------------------------------------------------------
 // Request

@@ -3,6 +3,7 @@
 // Desc		: huzdb の、ボードへの命令とコマンドのテスト。通信路と ROM のモニタは、にせもの
 //--------------------------------------------------------------------------------------------------
 #include "db/command.h"
+#include "db/sjis.h"
 #include "db/symbol.h"
 #include "db/target.h"
 #include <stdio.h>
@@ -417,6 +418,36 @@ static void AddSymbol(c62dev::hufile::HUFILE *ex, const char *name, u8 attr, u32
 	ex->publics.push_back(s);
 }
 
+static void SetWord(FakeBoard *b, u32 pos, u32 v)
+{
+	for (u32 i = 0; i < 4; i++) {
+		b->ctx[pos + i] = (u8)(v >> (i * 8));
+	}
+}
+
+static void testSjis(void)
+{
+	SjisDecoder d;
+	CHECK(d.convert("Hello\n\\~") == "Hello\n\\~");
+	CHECK(d.convert("\x93\xFA\x96\x7B\x8C\xEA") == u8"日本語");
+	CHECK(d.convert("\x83\x5C\x95\x5C") == u8"ソ表");		// 2バイト目が 0x5C 
+	CHECK(d.convert("\xB1\xB2\xDF") == u8"ｱｲﾟ");			// 半角カナ 
+	CHECK(d.convert("\x87\x40\xFB\xFC") == u8"①髙");		// CP932 の拡張 
+
+	// 文字の途中で分かれて届く 
+	CHECK(d.convert("a\x93") == "a");
+	CHECK(d.convert("\xFA") == u8"日");
+	CHECK(d.flush().empty());
+
+	// おかしなバイト。続く文字は失わない 
+	const std::string bad = "\xEF\xBF\xBD";
+	CHECK(d.convert("\x93\nX") == bad + "\nX");
+	CHECK(d.convert("\x81\xADz") == bad + "z");				// 割り当てのない文字 
+	CHECK(d.convert("\x93").empty());
+	CHECK(d.flush() == bad);
+	CHECK(d.flush().empty());
+}
+
 static void testWildcard(void)
 {
 	CHECK(matchWildcard("*", ""));
@@ -497,10 +528,34 @@ static void testLoad(void)
 	CHECK(Run(&b, &t, "rg", &failed) == "key break\npc  = 00008004\n");
 	CHECK(!failed);
 	CHECK_EQ(b.word(3 * 4), 0x7E00);
+	CHECK_EQ(b.word(31 * 4), 0x7EB0);
+	CHECK((b.mem[0x7EB0] == 0x1F) && (b.mem[0x7EB1] == 0x60));
+
+	// main が終わった（戻り先の trap $1F で止まる）。PC と sp は、始める前に戻る。続けて g で、もう一度動く
+	b.ctx[3 * 4] = 0x44;
+	SetWord(&b, 0xA4, 0x7EB2);
+	b.stopAfter = 3;
+	b.stopStatus = 0x07;
+	CHECK(Run(&b, &t, "g", &failed) == "Program end.\npc  = 00008004\n");
+	CHECK(!failed);
+	CHECK_EQ(b.word(0xA4), 0x8004);
+	CHECK_EQ(b.word(3 * 4), 0x7E00);
+	CHECK_EQ(b.word(31 * 4), 0x7EB0);
+
+	// ほかの所の trap。$1F は PC をそのまま、$10〜$17 は番号と場所を表示する
+	b.stopAfter = 3;
+	CHECK(Run(&b, &t, "g") == "soft break\npc  = 00008004\n");
+	b.stopAfter = 3;
+	b.stopStatus = 0x15;
+	CHECK(Run(&b, &t, "g") == "Break #3 at 00008002\npc  = 00008004\n");
+	b.stopStatus = 0x01;
+
+	SetWord(&b, 31 * 4, 0x1234);
 	b.ctx[3 * 4] = 0x44;
 	b.stopAfter = 3;
 	CHECK(Run(&b, &t, "rg .add") == "key break\npc  = 00008010\n");
 	CHECK_EQ(b.word(3 * 4), 0x7E44);
+	CHECK_EQ(b.word(31 * 4), 0x1234);
 
 	// スタートアップあり。y@ は、メモリを変えない。r は、シンボルを変えない
 	AddSymbol(&ex, "__start", HUSYM_ATTR, HUSYM_EXE_MAKE(0x8000), 0);
@@ -573,7 +628,7 @@ static void testRequest(void)
 	CHECK(Run(&b, &t, "g", &failed) == "!\nkey break\npc  = 00008000\n");
 	CHECK(!failed);
 
-	// 改行で終わっていれば、そのまま。長い文字列と、0x80 以上の文字
+	// 改行で終わっていれば、そのまま。長い文字列。漢字は UTF-8 で表示する
 	std::vector<u8> data = { 0x80, 0x01, 0x03, 0, 0 };
 	std::string text(0x300, '\x82');
 	text += '\n';
@@ -581,7 +636,17 @@ static void testRequest(void)
 	CHECK(t.resume());
 	b.request(data);
 	b.stopAfter = 0x400;
-	CHECK(Run(&b, &t, "g") == text + "key break\npc  = 00008000\n");
+	std::string wide;
+	for (u32 i = 0; i < 0x180; i++) {
+		wide += u8"ｂ";
+	}
+	CHECK(Run(&b, &t, "g") == wide + "\nkey break\npc  = 00008000\n");
+
+	// 1文字が、2回に分かれて来る。途中で終わったら、改行してから止まった理由
+	CHECK(t.resume());
+	b.request({ 0x81, 0x93, 0x81, 0xFA, 0x81, 0x96 });
+	b.stopAfter = 20;
+	CHECK(Run(&b, &t, "g") == u8"日\xEF\xBF\xBD\nkey break\npc  = 00008000\n");
 
 	// 止めるときに、先に来ていたリクエスト
 	CHECK(t.resume());
@@ -707,6 +772,7 @@ int main(void)
 	testTarget();
 	testDump();
 	testRun();
+	testSjis();
 	testWildcard();
 	testLoad();
 	testRequest();

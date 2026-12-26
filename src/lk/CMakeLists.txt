@@ -21,7 +21,7 @@ target_compile_definitions(c62dev_lk PRIVATE
 	$<$<CONFIG:Debug>:C62DEV_DEBUG>
 )
 
-# ƒRƒ}ƒ“ƒhƒ‰ƒCƒ“‚Æƒtƒ@ƒCƒ‹‚Ì“üo—Í
+# ã‚³ãƒãƒ³ãƒ‰ãƒ©ã‚¤ãƒ³ã¨ãƒ•ã‚¡ã‚¤ãƒ«ã®å…¥å‡ºåŠ›
 add_library(c62dev_lkcli STATIC
 	cmdline.h
 	cmdline.cpp
