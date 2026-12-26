@@ -139,6 +139,7 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 		else if ((bin.size() >= 8) && (memcmp(bin.data(), "HuLIB001", 8) == 0)) {
 			LKLIBRARY l;
 			l.name = cmd.inputs[i];
+			l.after = objs.size();
 			if (!loadLib(bin.data(), bin.size(), &l.lib, &err)) {
 				fprintf(errOut, "huzlk: %s: %s\n", cmd.inputs[i].c_str(), err.c_str());
 				return (1);

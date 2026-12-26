@@ -31,6 +31,7 @@ struct LINKOBJ {
 #define	CLASS_OFFSET_BSS		(3)
 #define	CLASS_BSS				(4)
 #define	CLASS_ZERO				(5)
+#define	CLASS_COUNT				(6)
 
 // 同じ名前のセグメントをつないだもの
 struct GROUP {
@@ -186,15 +187,18 @@ static bool LoadMembers(WORK *w, std::string *err)
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
-// AddWanted
-// Desc		: まだ定義がない外部シンボルを、探すものに加える
+// UpdateWanted
+// Desc		: 取り込んだ .o に合わせて、探すものを書き換える。公開しているものを除き、まだ定義がない外部シンボルを加える
 // Param	: 作業
 //			: .o
 //			: 探すもの
 // Return	: なし
 //--------------------------------------------------------------------------------------------------
-static void AddWanted(const WORK *w, const HUFILE *file, std::set<std::string> *wanted)
+static void UpdateWanted(const WORK *w, const HUFILE *file, std::set<std::string> *wanted)
 {
+	for (size_t k = 0; k < file->publics.size(); k++) {
+		wanted->erase(file->publics[k].name);
+	}
 	for (size_t k = 0; k < file->externs.size(); k++) {
 		if (w->symbols.count(file->externs[k]) == 0) {
 			wanted->insert(file->externs[k]);
@@ -202,42 +206,65 @@ static void AddWanted(const WORK *w, const HUFILE *file, std::set<std::string> *
 	}
 }
 //--------------------------------------------------------------------------------------------------
-// ResolveExterns
-// Desc		: 外部参照を、.A の部品で解決する。.A は、与えた順に1つずつ調べて、前のものには戻らない（FXLK.TXT 3.3）。
-//			: 1つの .A の中では、部品の表を先頭から見て、要るものを取り込む。取り込んだものがあれば、先頭からもう一度見る
+// AddLibrary
+// Desc		: 1つの .A から、未解決の外部シンボルを公開している部品を取り込む。
+//			: 部品の表を先頭から見て、取り込んだものがあれば、先頭からもう一度見る
 // Param	: 作業
+//			: .A の番号
+//			: 未解決のもの（取り込んだ分だけ、書き換える）
 //			: エラーメッセージの格納先
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-static bool ResolveExterns(WORK *w, std::string *err)
+static bool AddLibrary(WORK *w, size_t index, std::set<std::string> *wanted, std::string *err)
+{
+	const LKLIBRARY *lib = &(*w->libs)[index];
+	bool added = true;
+	while (added) {
+		added = false;
+		for (size_t m = 0; m < lib->lib.members.size(); m++) {
+			const HUFILE *file = &w->memberFiles[index][m];
+			bool need = false;
+			for (size_t k = 0; (k < file->publics.size()) && !need; k++) {
+				need = (wanted->count(file->publics[k].name) != 0);
+			}
+			if (!need) {
+				continue;
+			}
+			if (!AddObject(w, lib->name + "(" + lib->lib.members[m].name + ")", file, err)) {
+				return (false);
+			}
+			UpdateWanted(w, file, wanted);
+			added = true;
+		}
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// AddInputs
+// Desc		: 入力の .o と .A を、コマンドラインに書かれた順に取り込む。.A は、その時点で未解決のものだけを調べて、
+//			: 前のものには戻らない（FXLK.TXT 3.3）
+// Param	: 作業
+//			: 入力の .o
+//			: エラーメッセージの格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool AddInputs(WORK *w, const std::vector<LKOBJECT> *objects, std::string *err)
 {
 	std::set<std::string> wanted;		// 未解決のもの。特殊シンボルも混ざるので、残ってもここではエラーにしない 
-	for (size_t i = 0; i < w->objs.size(); i++) {
-		AddWanted(w, &w->objs[i].file, &wanted);
-	}
-	for (size_t l = 0; l < w->libs->size(); l++) {
-		const LKLIBRARY *lib = &(*w->libs)[l];
-		bool added = true;
-		while (added) {
-			added = false;
-			for (size_t m = 0; m < lib->lib.members.size(); m++) {
-				const HUFILE *file = &w->memberFiles[l][m];
-				bool need = false;
-				for (size_t k = 0; (k < file->publics.size()) && !need; k++) {
-					need = (wanted.count(file->publics[k].name) != 0);
-				}
-				if (!need) {
-					continue;
-				}
-				if (!AddObject(w, lib->name + "(" + lib->lib.members[m].name + ")", file, err)) {
-					return (false);
-				}
-				for (size_t k = 0; k < file->publics.size(); k++) {
-					wanted.erase(file->publics[k].name);
-				}
-				AddWanted(w, file, &wanted);
-				added = true;
+	size_t l = 0;
+	for (size_t i = 0; i <= objects->size(); i++) {
+		while ((l < w->libs->size()) && (((*w->libs)[l].after <= i) || (i == objects->size()))) {
+			if (!AddLibrary(w, l, &wanted, err)) {
+				return (false);
 			}
+			l++;
+		}
+		if (i < objects->size()) {
+			const LKOBJECT *o = &(*objects)[i];
+			if (!AddObject(w, o->name, &o->file, err)) {
+				return (false);
+			}
+			UpdateWanted(w, &o->file, &wanted);
 		}
 	}
 	return (true);
@@ -413,20 +440,29 @@ static bool Place(WORK *w, const LKCONFIG *cfg, std::string *err)
 			return (SetError(err, "placement " + Hex(pl->address) + " exceeds specified size"));
 		}
 	}
-	// 残りは、クラスごとにまとめて、.o に出てきた順に、続きに置く。-p で置いたものがあれば、次はその後ろになる。
-	// zero クラスは、ほかの後ろに置く 
+	// 残りは、クラスごとにまとめて、.o に出てきた順に、続きに置く。同じクラスに -p で置いたものがあれば、その一番後ろより
+	// 前には置かない。zero クラスだけは、ほかと別に、0 から置く 
 	std::vector<GROUP *> list;
+	u64 placedEnd[CLASS_COUNT] = { 0 };
 	for (size_t i = 0; i < w->groups.size(); i++) {
-		list.push_back(&w->groups[i]);
+		GROUP *g = &w->groups[i];
+		list.push_back(g);
+		if (g->placed) {
+			u64 *end = &placedEnd[PlaceClass(g)];
+			*end = std::max(*end, (u64)g->base + g->size);
+		}
 	}
 	std::sort(list.begin(), list.end(), ByPlaceOrder);
 	u64 cursor = cfg->base;
+	int current = -1;
 	for (size_t i = 0; i < list.size(); i++) {
 		GROUP *g = list[i];
+		int c = PlaceClass(g);
+		if (c != current) {
+			current = c;
+			cursor = (c == CLASS_ZERO) ? placedEnd[c] : std::max(cursor, placedEnd[c]);
+		}
 		if (g->placed) {
-			if (!g->zero) {
-				cursor = (u64)g->base + g->size;
-			}
 			continue;
 		}
 		g->base = (u32)cursor;
@@ -742,12 +778,7 @@ bool link(const std::vector<LKOBJECT> *objects, const std::vector<LKLIBRARY> *li
 	}
 	WORK w;
 	w.libs = libs;
-	for (size_t i = 0; i < objects->size(); i++) {
-		if (!AddObject(&w, (*objects)[i].name, &(*objects)[i].file, err)) {
-			return (false);
-		}
-	}
-	if (!LoadMembers(&w, err) || !ResolveExterns(&w, err)) {
+	if (!LoadMembers(&w, err) || !AddInputs(&w, objects, err)) {
 		return (false);
 	}
 	if (!BuildGroups(&w, config, err) || !Place(&w, config, err)) {

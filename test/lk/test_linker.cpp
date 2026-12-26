@@ -97,7 +97,7 @@ static void MakeA(HUFILE *a)
 	r.push_back(Rel(8, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 2));
 	r.push_back(Rel(12, HUREL_KIND_WORD32, 2, 4));
 	SetRelocs(cs, r);
-	AddSeg(a, "dseg", 2, 1, 8);
+	AddSeg(a, "dseg", 2, 2, 8);
 	AddPub(a, "main", 1, 0);
 	a->externs.push_back("sym_b");
 	a->externs.push_back("func");
@@ -110,7 +110,7 @@ static void MakeB(HUFILE *b)
 	cs->data[4] = 0x11;
 	std::vector<HURELOC> r;
 	SetRelocs(cs, r);
-	AddSeg(b, "dseg", 2, 1, 8);
+	AddSeg(b, "dseg", 2, 2, 8);
 	AddPub(b, "func", 1, 4);
 	AddPub(b, "sym_b", 2, 0);
 }
@@ -597,6 +597,68 @@ static void testOrder(void)
 	}
 }
 //--------------------------------------------------------------------------------------------------
+// testPlaced
+// Desc		: -p で置いたものがあるときの、残りの置き方（SDK の ADPPLAY.EX、BULLYOFF.EX の決まり）
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void testPlaced(void)
+{
+	HUFILE a;
+	init(&a, HUKIND_OBJ);
+	AddSeg(&a, "cseg", 1, 0x01, 0x10);
+	AddSeg(&a, "buf", 7, 0x04, 0x40);
+	AddSeg(&a, "l_code", 8, 0x01, 0x20);
+	AddSeg(&a, "pio", 9, 0x01, 8);
+	AddSeg(&a, "dseg", 2, 0x02, 0x10);
+	AddSeg(&a, "l_bss", 10, 0x04, 0x30);
+	AddSeg(&a, "gdseg", 5, 0x42, 4);
+	AddSeg(&a, "zseg", 6, 0x84, 0x50);
+	AddSeg(&a, "l_zero", 11, 0x84, 0x10);
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	LKPLACE pt, pd, pb;
+	pt.segments.push_back("cseg");
+	pt.segments.push_back("l_code");
+	pt.address = 0x8100;
+	pt.maxSize = 0;
+	pd.segments.push_back("dseg");
+	pd.address = 0x12000;
+	pd.maxSize = 0;
+	pb.segments.push_back("l_bss");
+	pb.address = 0x10000;
+	pb.maxSize = 0;
+	cfg.places.push_back(pt);
+	cfg.places.push_back(pd);
+	cfg.places.push_back(pb);
+	HUFILE out;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	static const struct {
+		const char	*name;
+		u32			address;
+	} Want[] = {
+		{ "cseg", 0x8100 }, { "l_code", 0x8110 }, { "pio", 0x8130 },		// text の後ろ
+		{ "dseg", 0x12000 }, { "gdseg", 0x12010 },							// data の後ろ
+		{ "l_bss", 0x10000 }, { "buf", 0x12014 },							// gdseg の後ろ。l_bss の後ろではない
+		{ "zseg", 0 }, { "l_zero", 0x50 },									// zero クラスは 0 から
+	};
+	for (size_t i = 0; i < sizeof(Want) / sizeof(Want[0]); i++) {
+		const HUSEGMENT *s = FindSeg(&out, Want[i].name);
+		CHECK(s != nullptr);
+		if (s != nullptr) {
+			CHECK_EQ(s->address, Want[i].address);
+		}
+	}
+	// bss を高いところに置けば、その後ろ 
+	cfg.places[2].address = 0xD0000;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(FindSeg(&out, "buf")->address, 0xD0030);
+}
+//--------------------------------------------------------------------------------------------------
 // testLibraryOrder
 // Desc		: .A を調べる順。前の .A には戻らない。部品は表の順で、取り込んだら先頭からもう一度
 // Param	: なし
@@ -653,6 +715,26 @@ static void testLibraryOrder(void)
 	CHECK(!link(&objs, &libs, &cfg, &out, &err));
 	CHECK(err.find("p0") != std::string::npos);
 	libs.push_back(low);
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+
+	// .o の間に書いた .A は、その位置に入る。後ろの .o だけが使うものは、見つからない 
+	HUFILE t;
+	init(&t, HUKIND_OBJ);
+	AddSeg(&t, "cseg", 1, 1, 4);
+	AddPub(&t, "tail", 1, 0);
+	objs.push_back(Obj("t.o", t));
+	libs.clear();
+	libs.push_back(lib);
+	libs.push_back(low);
+	libs[0].after = 1;
+	libs[1].after = 1;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(PubAddr(&out, "p0"), 0x8010);
+	CHECK_EQ(PubAddr(&out, "tail"), 0x8014);
+	objs[1].file.externs.push_back("p0");
+	objs[0].file.externs.clear();
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	libs[1].after = 2;
 	CHECK(link(&objs, &libs, &cfg, &out, &err));
 }
 
@@ -762,8 +844,13 @@ static void testErrors(void)
 	pf.segments.push_back("far");
 	pf.address = 0x4000000;
 	pf.maxSize = 0;
+	LKPLACE pn;
+	pn.segments.push_back("cseg");		// far と同じクラスなので、指定しないと far の後ろに続く
+	pn.address = 0x8000;
+	pn.maxSize = 0;
 	cfg.places.clear();
 	cfg.places.push_back(pf);
+	cfg.places.push_back(pn);
 	CHECK(!link(&objs, &libs, &cfg, &out, &err));
 	CHECK(err.find("26") != std::string::npos);
 	cfg.places[0].address = 0x800000;		// 範囲内なら通る
@@ -1071,6 +1158,7 @@ int main(void)
 	testSpecial();
 	testClasses();
 	testOrder();
+	testPlaced();
 	testLibraryOrder();
 	testErrors();
 	testRom();
