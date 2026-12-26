@@ -41,6 +41,9 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
   - 本のサンプル4本（3DTEST、3DTEST2、STEST、ROLLOUT）: `.o` と `.A` は実物。_startup.o だけ版が違うので、.EX の中身で補った
   - SDK のサンプル20本（AGL 10本、ASL 8本、ADPPLAY、BULLYOFF）: `.o` がないので、プログラム本体を .EX から取り出し、
     SDK の _startup.o、_stack.o、`.A` と、付属の LINKFILE、MK.BAT と同じ指定でリンクし直した
+  - スタータキットプラスのサンプル2本（BGTEST、PSG）: 同じ方法で一致。MIXPLAY だけは、手元の SCDEV.A が .EX より新しく、scsi_code が
+    8バイト大きいので、一致しない（並びと番号は同じ）
+  - INFO.S は、huzas と huzlk で、付属の INFO.O（作成日時を除く）、INFO.BIN と同じものができる
 - 計算の手順（`e-f` など）は、`lib/hufile/hucalc.*` で計算する。アセンブラの式と同じもの。`test/as/test_aslk.cpp` で、
   アセンブラが値まで決めた結果と、リンカーが決めた結果を比べている。
 - SDK の .A 7本は、全部の部品をリンクできる。

@@ -356,7 +356,8 @@ static void testData(void)
 	CHECK_STR(Bytes("\tdh 65536\n"), "1:word out of range");
 	CHECK_STR(Bytes("\tdb \"ab\"+1\n"), "1:byte out of range");
 	CHECK_STR(Bytes("\tds 0\n"), "1:illegal range value");
-	CHECK_STR(Bytes("\talign 1025\n"), "1:illegal range value");
+	CHECK_STR(Bytes("\talign 4097\n"), "1:illegal range value");
+	CHECK(Bytes("\tdb 1\n\talign 4096\n").size() == 4096 * 2);
 	CHECK_STR(Bytes("\tds x\nx equ 1\n"), "1:expression not decide");
 	CHECK_STR(Bytes("\tdb 1,\n"), "1:illegal operand");
 	CHECK_STR(Bytes("\tfail \"stop\"\n"), "1:stop");
