@@ -4,6 +4,8 @@ add_library(c62dev_db STATIC
 	link.h
 	huzlink.h
 	huzlink.cpp
+	hostfile.h
+	hostfile.cpp
 	symbol.h
 	symbol.cpp
 	target.h

@@ -34,12 +34,17 @@ public:
 		resets = 0;
 		stopAfter = -1;
 		stopStatus = 0;
+		isReply = false;
 		memset(ctx, 0, sizeof(ctx));
 	}
 	bool send(const u8 *data, u32 size) override
 	{
 		if (closed) {
 			return (false);
+		}
+		if (!stopped && isReply) {
+			reply.insert(reply.end(), data, data + size);
+			return (true);
 		}
 		if (!stopped) {
 			early++;
@@ -80,6 +85,9 @@ public:
 		out.clear();
 		return (!closed);
 	}
+	bool isReply;				// 動いているプログラムが、リクエストの返事を待っている
+	std::vector<u8> reply;
+
 	// 動いているプログラムが、ホストへ送ってくるデータ
 	void request(const std::vector<u8> &data)
 	{
@@ -592,6 +600,107 @@ static void testRequest(void)
 	CHECK_EQ(b.early, 0);
 }
 
+// リクエストを1つ処理させて、ホストからの返事を返す
+static std::vector<u8> Ask(FakeBoard *b, Target *t, std::vector<u8> data, const std::string &tail = "")
+{
+	data.insert(data.end(), tail.begin(), tail.end());
+	b->reply.clear();
+	b->request(data);
+	u32 status = 1;
+	CHECK(t->waitStop(1, &status) && (status == 0));
+	return (b->reply);
+}
+
+static std::vector<u8> OpenData(const std::string &name, const std::string &mode)
+{
+	std::vector<u8> data = { 0x83, (u8)name.size(), 0, 0, 0 };
+	data.insert(data.end(), name.begin(), name.end());
+	data.insert(data.end(), { (u8)mode.size(), 0, 0, 0 });
+	data.insert(data.end(), mode.begin(), mode.end());
+	return (data);
+}
+
+static void testFile(void)
+{
+	typedef std::vector<u8> BYTES;
+	const BYTES failed4 = { 0xFF, 0xFF, 0xFF, 0xFF };
+	const std::string name("test_db2.tmp");
+	remove(name.c_str());
+
+	FakeBoard b;
+	Target t(&b);
+	CHECK(t.run(0x8000));
+	b.isReply = true;
+
+	// 書いて閉じる
+	CHECK(Ask(&b, &t, OpenData(name, "rb")) == BYTES({ 0xFF }));
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0x02, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, OpenData(name, "x")) == BYTES({ 0xFF }));
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0x0C, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, OpenData(".\\" + name, "w")) == BYTES({ 2 }));
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x86, 2, 6, 0, 0, 0 }, "ab\ncd\n") == BYTES({ 6, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x84, 2 }).empty());
+	CHECK(Ask(&b, &t, { 0x86, 2, 1, 0, 0, 0 }, "z") == failed4);		// 閉じたあと
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0x06, 0, 0, 0 }));
+
+	// 読む。足りない分は 0。終わりでは、読んだ長さが 0
+	CHECK(Ask(&b, &t, OpenData(name, "r")) == BYTES({ 2 }));
+	CHECK(Ask(&b, &t, OpenData(name, "rb")) == BYTES({ 3 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 4, 0, 0, 0 }) == BYTES({ 'a', 'b', '\n', 'c', 4, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 4, 0, 0, 0 }) == BYTES({ 'd', '\n', 0, 0, 2, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 2, 0, 0, 0 }) == BYTES({ 0, 0, 0, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 3, 1, 0, 0, 0 }) == BYTES({ 'a', 1, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 9, 1, 0, 0, 0 }) == BYTES({ 0, 0xFF, 0xFF, 0xFF, 0xFF }));
+	CHECK(Ask(&b, &t, { 0x85, 0xFF, 1, 0, 0, 0 }) == BYTES({ 0, 0xFF, 0xFF, 0xFF, 0xFF }));
+
+	// 位置を動かす。範囲の外には動かせず、位置も変わらない
+	CHECK(Ask(&b, &t, { 0x87, 2, 1, 0, 0, 0, 0 }) == BYTES({ 1, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x87, 2, 2, 0, 0, 0, 1 }) == BYTES({ 3, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x87, 2, 1, 0, 0, 0, 2 }) == failed4);
+	CHECK(Ask(&b, &t, { 0x87, 2, 0xFF, 0xFF, 0xFF, 0xFF, 0 }) == failed4);
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0x19, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 1, 0, 0, 0 }) == BYTES({ 'c', 1, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x87, 2, 0xFE, 0xFF, 0xFF, 0xFF, 2 }) == BYTES({ 4, 0, 0, 0 }));
+
+	// 番号は 2〜9。足りなくなったら失敗
+	for (u8 i = 4; i < 10; i++) {
+		CHECK(Ask(&b, &t, OpenData(name, "rb")) == BYTES({ i }));
+	}
+	CHECK(Ask(&b, &t, OpenData(name, "rb")) == BYTES({ 0xFF }));
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0x04, 0, 0, 0 }));
+	t.closeFiles();
+
+	// 更新と追加。読みと書きを続けてもよい
+	CHECK(Ask(&b, &t, OpenData(name, "r+")) == BYTES({ 2 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 1, 0, 0, 0 }) == BYTES({ 'a', 1, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x86, 2, 1, 0, 0, 0 }, "X") == BYTES({ 1, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 2, 0, 0, 0 }) == BYTES({ '\n', 'c', 2, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x84, 2 }).empty());
+	CHECK(Ask(&b, &t, OpenData(name, "a")) == BYTES({ 2 }));
+	CHECK(Ask(&b, &t, { 0x86, 2, 1, 0, 0, 0 }, "E") == BYTES({ 1, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x85, 2, 1, 0, 0, 0 }) == BYTES({ 0, 0xFF, 0xFF, 0xFF, 0xFF }));	// 読めないモード
+	CHECK(Ask(&b, &t, { 0x89 }) == BYTES({ 0x05, 0, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x84, 2 }).empty());
+
+	// 区切り（4096）をまたぐ、長いデータ
+	std::string text;
+	for (u32 i = 0; i < 10000; i++) {
+		text += (char)(i * 7 + (i >> 8));
+	}
+	CHECK(Ask(&b, &t, OpenData(name, "w+b")) == BYTES({ 2 }));
+	CHECK(Ask(&b, &t, { 0x86, 2, 0x10, 0x27, 0, 0 }, text) == BYTES({ 0x10, 0x27, 0, 0 }));
+	CHECK(Ask(&b, &t, { 0x87, 2, 0, 0, 0, 0, 0 }) == BYTES({ 0, 0, 0, 0 }));
+	BYTES all = Ask(&b, &t, { 0x85, 2, 0x11, 0x27, 0, 0 });
+	CHECK_EQ(all.size(), 10005);
+	CHECK((all.size() == 10005) && (std::string(all.begin(), all.begin() + 10000) == text) && (all[10000] == 0) &&
+		(all[10001] == 0x10) && (all[10002] == 0x27));
+
+	t.closeFiles();
+	CHECK_EQ(b.early, 0);
+	CHECK(remove(name.c_str()) == 0);
+}
+
 int main(void)
 {
 	testNumber();
@@ -601,6 +710,7 @@ int main(void)
 	testWildcard();
 	testLoad();
 	testRequest();
+	testFile();
 	Run(nullptr, nullptr, "");
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail == 0 ? 0 : 1);
