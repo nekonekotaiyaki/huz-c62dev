@@ -11,7 +11,7 @@
 using namespace c62dev::hufile;
 
 #define	AS_SEGMENT_ALIGN	(4)			// セグメントの大きさの単位
-#define	AS_ALIGN_MAX		(1024)
+#define	AS_ALIGN_MAX		(4096)
 #define	AS_CTRL_Z			'\x1A'
 
 // DirSymbols の arg 

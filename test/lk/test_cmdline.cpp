@@ -93,6 +93,14 @@ static void testParse(void)
 	CHECK_EQ(cmd.config.places[2].address, 0x7FE0);
 	CHECK(Parse("/ seg1:1000,,20 a.o", &cmd, &err, &files));		// ROMアドレスが空なら、サイズだけ
 	CHECK_EQ(cmd.config.places[0].maxSize, 0x20);
+	CHECK(Parse("/cseg+dseg:8000,8000,28000 a.o", &cmd, &err, &files));	// ROMアドレスが先頭アドレスと同じ（SDK のサンプル）
+	CHECK_EQ(cmd.config.places[0].address, 0x8000);
+	CHECK_EQ(cmd.config.places[0].maxSize, 0x28000);
+	CHECK(Parse("/zseg:0 /fxga/lib/_startup.o a.o", &cmd, &err, &files));	// / で始まるファイル名と混ぜる
+	CHECK_EQ(cmd.config.places.size(), 1);
+	CHECK(cmd.config.places[0].segments[0] == "zseg");
+	CHECK_EQ(cmd.inputs.size(), 2);
+	CHECK(cmd.inputs[0] == "/fxga/lib/_startup.o");
 
 	// その他のスイッチ 
 	CHECK(Parse("-v -I -n -S 100 -l sample a.o b.o", &cmd, &err, &files));

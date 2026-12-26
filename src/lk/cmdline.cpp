@@ -161,7 +161,11 @@ static bool ParsePlace(const std::string &text, bool format2, LKPLACE *out, std:
 	}
 	size_t sizeIndex = format2 ? 2 : 1;
 	if (format2 && (rest.size() >= 2) && !rest[1].empty()) {
-		return (SetError(err, "ROM address not supported: " + text));
+		// 先頭アドレスと同じなら、書かないのと同じ 
+		u32 rom;
+		if (!parseHex(rest[1], &rom) || (rom != out->address)) {
+			return (SetError(err, "ROM address not supported: " + text));
+		}
 	}
 	if (rest.size() > sizeIndex + 1) {
 		return (SetError(err, "too many fields in segment specification: " + text));
@@ -172,6 +176,17 @@ static bool ParsePlace(const std::string &text, bool format2, LKPLACE *out, std:
 		}
 	}
 	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// IsPlace
+// Desc		: 「/セグメント名:アドレス」の形か。/ で始まるファイル名（/fxga/lib/vlib.a）と見分けるため、: があって、
+//			: 先頭のほかに / と \ がないものだけにする
+// Param	: 引数
+// Return	: そうなら true
+//--------------------------------------------------------------------------------------------------
+static bool IsPlace(const std::string *text)
+{
+	return (((*text)[0] == '/') && (text->find(':') != std::string::npos) && (text->find_first_of("/\\", 1) == std::string::npos));
 }
 //--------------------------------------------------------------------------------------------------
 // parseCommandLine
@@ -206,19 +221,24 @@ bool parseCommandLine(const std::vector<std::string> *args, LKReadTextFunc readT
 	for (size_t i = 0; i < tokens.size(); i++) {
 		const std::string *t = &tokens[i];
 		bool isSwitch = (t->size() >= 2) && ((*t)[0] == '-');
-		bool isSlash = ((*t) == "/");
+		bool isSlash = ((*t) == "/") || IsPlace(t);
 		if (!isSwitch && !isSlash) {
 			files.push_back(*t);
 			continue;
 		}
 		if (isSlash || (*t)[1] == 'p') {
-			// 書式1: -p seg,addr または -pseg,addr。書式2: / seg:addr 
+			// 書式1: -p seg,addr または -pseg,addr。書式2: / seg:addr または /seg:addr 
 			std::string v;
 			if (isSlash) {
-				if (i + 1 >= tokens.size()) {
+				if (t->size() > 1) {
+					v = t->substr(1);
+				}
+				else if (i + 1 < tokens.size()) {
+					v = tokens[++i];
+				}
+				else {
 					return (SetError(err, "/ requires an argument"));
 				}
-				v = tokens[++i];
 			}
 			else if (t->size() > 2) {
 				v = t->substr(2);
