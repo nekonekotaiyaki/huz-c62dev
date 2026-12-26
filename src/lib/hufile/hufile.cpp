@@ -3,6 +3,7 @@
 // Desc		: オブジェクトファイル（.o）と実行形式ファイル（.ex）の読み書き
 //--------------------------------------------------------------------------------------------------
 #include "hufile.h"
+#include "hucalc.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -241,7 +242,7 @@ bool load(const u8 *data, size_t size, HUFILE *file, std::string *err)
 			}
 			const u8 *e = data + pubOffset + pos;
 			if (e[0] == HUSYM_ATTR_WIDE) {
-				if ((pos + 6 > pubSize) || ((file->kind == HUKIND_EXE) != (e[1] == 0x00))) {
+				if ((pos + 6 > pubSize) || ((file->kind == HUKIND_EXE) && (e[1] != 0x00))) {
 					return (SetError(err, "公開シンボル " + sym.name + " の 0xA2 の形が違う"));
 				}
 				sym.attr = HUSYM_ATTR_WIDE;
@@ -470,6 +471,87 @@ bool save(const HUFILE *file, std::vector<u8> *out, std::string *err)
 }
 
 //--------------------------------------------------------------------------------------------------
+// IsKnownKind
+// Desc		: 知っている書き込み方か
+// Param	: 種類（HUREL_KIND_*）
+// Return	: そうなら true
+//--------------------------------------------------------------------------------------------------
+static bool IsKnownKind(u32 kind)
+{
+	switch (kind) {
+	case HUREL_KIND_BYTE:
+	case HUREL_KIND_HALF:
+	case HUREL_KIND_WORD32:
+	case HUREL_KIND_DISP16:
+	case HUREL_KIND_LO16:
+	case HUREL_KIND_HI16:
+	case HUREL_KIND_HI1:
+	case HUREL_KIND_IMM5:
+	case HUREL_KIND_IMM5S:
+	case HUREL_KIND_DISP9:
+	case HUREL_KIND_JAL26:
+		return (true);
+	default:
+		return (false);
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// DecodeTerms
+// Desc		: 計算の手順を読む（0x88 まで）
+// Param	: コマンドデータ
+//			: 位置（読んだ分だけ進める）
+//			: 記録の格納先（flag、kind、terms）
+//			: エラーメッセージの格納先（nullptr でもよい）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool DecodeTerms(const std::vector<u8> *cmd, size_t *offset, HURELOC *r, std::string *err)
+{
+	const u8 *p = cmd->data();
+	size_t size = cmd->size();
+	size_t i = *offset;
+	u32 depth = 0;			// 積んである値の数 
+	r->flag = HUREL_FLAG_STORE;
+	r->seg = 0;
+	r->value = 0;
+	while (i + 2 <= size) {
+		u8 flag = p[i];
+		HUTERM t;
+		t.isOp = (flag == HUREL_FLAG_OP);
+		t.code = p[i + 1];
+		t.value = 0;
+		if (flag == HUREL_FLAG_STORE) {
+			if (depth != 1) {
+				return (SetError(err, "計算の手順の結果が、1つにならない"));
+			}
+			r->kind = t.code;
+			*offset = i + 2;
+			return (true);
+		}
+		else if (flag == HUREL_FLAG_OP) {
+			u32 need = isUnaryOperator((HuOperator)t.code) ? 1 : 2;
+			if (depth < need) {
+				return (SetError(err, "計算の手順の値が足りない"));
+			}
+			depth -= need - 1;
+			i += 2;
+		}
+		else if ((flag == HUREL_FLAG_PUSH16) || (flag == HUREL_FLAG_PUSH32)) {
+			size_t n = (flag == HUREL_FLAG_PUSH32) ? 6 : 4;
+			if (i + n > size) {
+				break;
+			}
+			t.value = (n == 6) ? GetBe32(p + i + 2) : (((u32)p[i + 2] << 8) | p[i + 3]);
+			depth++;
+			i += n;
+		}
+		else {
+			return (SetError(err, "計算の手順の中に、ほかの記録がある"));
+		}
+		r->terms.push_back(t);
+	}
+	return (SetError(err, "コマンドデータの記録が途中で終わっている"));
+}
+//--------------------------------------------------------------------------------------------------
 // decodeRelocs
 // Desc		: コマンドデータを解釈する
 // Param	: コマンドデータ（空なら、記録なし）
@@ -522,8 +604,26 @@ bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::st
 		HURELOC r;
 		r.pos = pos;
 		r.flag = p[i];
-		r.kind = (u16)(((u32)p[i + 1] << 8) | p[i + 2]);
-		i += 3;
+		if ((r.flag == HUREL_FLAG_PUSH16) || (r.flag == HUREL_FLAG_PUSH32)) {
+			if (!DecodeTerms(cmd, &i, &r, err)) {
+				return (false);
+			}
+		}
+		else if ((r.flag == HUREL_FLAG_ADD16) || (r.flag == HUREL_FLAG_ADD32)) {
+			size_t n = (r.flag == HUREL_FLAG_ADD32) ? 8 : 6;
+			if (i + n > size) {
+				return (SetError(err, "コマンドデータの記録が途中で終わっている"));
+			}
+			r.kind = p[i + 1];
+			r.seg = HUREL_SEG_EXTERN;
+			r.value = ((u32)p[i + 2] << 8) | p[i + 3];
+			r.addend = (n == 8) ? GetBe32(p + i + 4) : (u32)(s32)(s16)(((u32)p[i + 4] << 8) | p[i + 5]);
+			i += n;
+		}
+		else {
+			r.kind = (u16)(((u32)p[i + 1] << 8) | p[i + 2]);
+			i += 3;
+		}
 		if (r.flag == HUREL_FLAG_REF) {
 			if (i + 3 > size) {
 				return (SetError(err, "コマンドデータの記録が途中で終わっている"));
@@ -543,26 +643,35 @@ bool decodeRelocs(const std::vector<u8> *cmd, std::vector<HURELOC> *out, std::st
 			r.value = GetBe32(p + i + 1);
 			i += 5;
 		}
-		else {
+		else if ((r.flag != HUREL_FLAG_ADD16) && (r.flag != HUREL_FLAG_ADD32) && (r.flag != HUREL_FLAG_STORE)) {
 			char buf[64];
 			snprintf(buf, sizeof(buf), "未対応の記録（フラグ 0x%02X）", r.flag);
 			return (SetError(err, buf));
 		}
-		switch (r.kind) {
-		case HUREL_KIND_WORD32:
-		case HUREL_KIND_DISP16:
-		case HUREL_KIND_LO16:
-		case HUREL_KIND_HI1:
-		case HUREL_KIND_JAL26:
-			break;
-		default: {
+		if (!IsKnownKind(r.kind)) {
 			char buf[64];
 			snprintf(buf, sizeof(buf), "未対応の種類（0x%X）", r.kind);
 			return (SetError(err, buf));
 		}
-		}
 		out->push_back(r);
 	}
+}
+//--------------------------------------------------------------------------------------------------
+// PutValue
+// Desc		: ビッグエンディアンの値を足す
+// Param	: 出力先
+//			: 値
+//			: true なら4バイト、false なら2バイト
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void PutValue(std::vector<u8> *out, u32 value, bool wide)
+{
+	if (wide) {
+		out->push_back((u8)(value >> 24));
+		out->push_back((u8)(value >> 16));
+	}
+	out->push_back((u8)(value >> 8));
+	out->push_back((u8)value);
 }
 //--------------------------------------------------------------------------------------------------
 // encodeRelocs
@@ -589,26 +698,42 @@ bool encodeRelocs(const std::vector<HURELOC> *relocs, std::vector<u8> *out, std:
 			out->push_back((u8)step);
 			delta -= step;
 		}
+		if (r->flag == HUREL_FLAG_STORE) {
+			for (size_t k = 0; k < r->terms.size(); k++) {
+				const HUTERM *t = &r->terms[k];
+				bool wide = !t->isOp && (t->value > 0xFFFF);
+				out->push_back(t->isOp ? HUREL_FLAG_OP : (wide ? HUREL_FLAG_PUSH32 : HUREL_FLAG_PUSH16));
+				out->push_back(t->code);
+				if (!t->isOp) {
+					PutValue(out, t->value, wide);
+				}
+			}
+			out->push_back(r->flag);
+			out->push_back((u8)r->kind);
+			continue;
+		}
+		if ((r->flag == HUREL_FLAG_ADD16) || (r->flag == HUREL_FLAG_ADD32)) {
+			out->push_back(r->flag);
+			out->push_back((u8)r->kind);
+			PutValue(out, r->value, false);
+			PutValue(out, r->addend, (r->flag == HUREL_FLAG_ADD32));
+			continue;
+		}
 		out->push_back(r->flag);
-		out->push_back((u8)(r->kind >> 8));
-		out->push_back((u8)r->kind);
+		PutValue(out, r->kind, false);
 		if (r->flag == HUREL_FLAG_REF) {
 			if (r->value > 0xFFFF) {
 				return (SetError(err, "オフセットが 0xFFFF を超えている"));
 			}
 			out->push_back(r->seg);
-			out->push_back((u8)(r->value >> 8));
-			out->push_back((u8)r->value);
+			PutValue(out, r->value, false);
 		}
 		else if (r->flag == HUREL_FLAG_ABS) {
 			if (r->seg == HUREL_SEG_EXTERN) {
 				return (SetError(err, "未対応の記録（フラグ 0x81 の外部シンボル）"));
 			}
 			out->push_back(r->seg);
-			out->push_back((u8)(r->value >> 24));
-			out->push_back((u8)(r->value >> 16));
-			out->push_back((u8)(r->value >> 8));
-			out->push_back((u8)r->value);
+			PutValue(out, r->value, true);
 		}
 		else {
 			return (SetError(err, "未対応のフラグ"));

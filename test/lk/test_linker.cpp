@@ -45,7 +45,7 @@ static void SetRelocs(HUSEGMENT *s, const std::vector<HURELOC> &r)
 
 static HURELOC Rel(u32 pos, u16 kind, u8 seg, u32 value)
 {
-	HURELOC r = { pos, HUREL_FLAG_REF, kind, seg, value };
+	HURELOC r = { pos, HUREL_FLAG_REF, kind, seg, value, 0, {} };
 	return (r);
 }
 
@@ -157,10 +157,10 @@ static void testBasic(void)
 	CHECK_EQ(cs->address, 0x8000);
 	CHECK_EQ(cs->size, 24);
 	CHECK_EQ(cs->flags, 0x1001);
-	CHECK_EQ(HUSEG_KIND_NO(cs->kind), 1);
+	CHECK_EQ(HUSEG_KIND_NO(cs->kind), 2);			// -p に書いた dseg が 1
 	CHECK_EQ(ds->address, 0x18010);
 	CHECK_EQ(ds->size, 16);
-	CHECK_EQ(HUSEG_KIND_NO(ds->kind), 2);
+	CHECK_EQ(HUSEG_KIND_NO(ds->kind), 1);
 	// 手計算: sym_b = 0x18010 + 8 = 0x18018、func = 0x8000 + 16 + 4 = 0x8014、jal の pc = 0x8008 
 	CHECK_EQ(Hw(cs, 0), 0xE000);
 	CHECK_EQ(Hw(cs, 2), 0x0002);		// hi1(0x18018) = 1 + bit15
@@ -170,7 +170,7 @@ static void testBasic(void)
 	CHECK_EQ(Hw(cs, 12), 0x8014);		// word32 = 0x18014（A の dseg + 4）
 	CHECK_EQ(Hw(cs, 14), 0x0001);
 	CHECK_EQ(cs->data[16 + 4], 0x11);	// B の cseg は、そのまま
-	// 公開シンボルは、取り込んだ順 
+	// 公開シンボルは、アドレスの順 
 	CHECK_EQ(out.publics.size(), 3);
 	CHECK(out.publics[0].name == "main");
 	CHECK(out.publics[1].name == "func");
@@ -212,9 +212,8 @@ static void testWide(void)
 		u32		address;
 		bool	wide;
 	};
-	// 実物の fxlk の結果: 0x8000 は 0xA0、0x00FFFFFE、0x00FFFFF0、0x01000000、0xFFFFC000 は 0xA2。
-	// 最後のバイトがちょうど 0x00FFFFFF（0x00FFFFE8 + 24 - 1）のときは、未確認で 0xA0 
-	CASE cases[] = { { 0x8000, false }, { 0x00FFFFFE, true }, { 0x00FFFFF0, true }, { 0x01000000, true }, { 0xFFFFC000u, true }, { 0x00FFFFE8, false } };
+	// 実物の fxlk の結果: 0xFFFF までは 0xA0、0x10026 から上は 0xA2 
+	CASE cases[] = { { 0x8000, false }, { 0xFFFA, false }, { 0x10000, true }, { 0x00FFFFF0, true }, { 0x01000000, true }, { 0xFFFFC000u, true } };
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); i++) {
 		std::vector<LKOBJECT> objs;
 		objs.push_back(Obj("t.o", o));
@@ -547,6 +546,114 @@ static void testClasses(void)
 	cfg.places.clear();
 	cfg.noOverlapCheck = false;
 	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+}
+
+//--------------------------------------------------------------------------------------------------
+// testOrder
+// Desc		: セグメントの並び（実物の fxlk の 3DTEST.EX、STEST.EX の決まり）と、番号
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void testOrder(void)
+{
+	HUFILE a, b;
+	init(&a, HUKIND_OBJ);
+	AddSeg(&a, "cseg", 1, 0x01, 4);
+	AddSeg(&a, "gdseg", 5, 0x42, 4);
+	AddSeg(&a, "stk", 7, 0x04, 0x20);
+	AddSeg(&a, "dseg", 2, 0x02, 8);
+	init(&b, HUKIND_OBJ);
+	AddSeg(&b, "l_code", 7, 0x01, 0x0C);
+	AddSeg(&b, "l_data", 8, 0x02, 0x10);
+	AddSeg(&b, "l_zero", 9, 0x84, 0x10);
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("a.o", a));
+	objs.push_back(Obj("b.o", b));
+	std::vector<LKLIBRARY> libs;
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	LKPLACE pl;
+	pl.segments.push_back("zseg");			// 使われない名前も、番号には数える 
+	pl.segments.push_back("l_zero");
+	pl.address = 0x100;
+	pl.maxSize = 0;
+	cfg.places.push_back(pl);
+	HUFILE out;
+	std::string err;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	static const struct {
+		const char	*name;
+		u32			no;
+		u32			address;
+	} Want[] = {
+		{ "l_zero", 2, 0x100 }, { "cseg", 3, 0x8000 }, { "gdseg", 4, 0x8028 }, { "stk", 5, 0x802C },
+		{ "dseg", 6, 0x8010 }, { "l_code", 7, 0x8004 }, { "l_data", 8, 0x8018 },
+	};
+	CHECK_EQ(out.segments.size(), 7);
+	for (size_t i = 0; (i < 7) && (i < out.segments.size()); i++) {
+		CHECK(out.segments[i].name == Want[i].name);
+		CHECK_EQ(HUSEG_KIND_NO(out.segments[i].kind), Want[i].no);
+		CHECK_EQ(out.segments[i].address, Want[i].address);
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// testLibraryOrder
+// Desc		: .A を調べる順。前の .A には戻らない。部品は表の順で、取り込んだら先頭からもう一度
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void testLibraryOrder(void)
+{
+	// main → p1、p3。p1 → p2。p3 → p0。表は p0〜p3 の順なので、1回目に p1、p2、p3、2回目に p0 
+	HUFILE m;
+	init(&m, HUKIND_OBJ);
+	AddSeg(&m, "cseg", 1, 1, 4);
+	m.externs.push_back("p3");
+	m.externs.push_back("p1");
+	static const char *Names[] = { "p0", "p1", "p2", "p3" };
+	static const char *Refs[] = { nullptr, "p2", nullptr, "p0" };
+	LKLIBRARY lib, low;
+	initLib(&lib.lib);
+	initLib(&low.lib);
+	std::string err;
+	for (int i = 0; i < 4; i++) {
+		HUFILE f;
+		init(&f, HUKIND_OBJ);
+		AddSeg(&f, "cseg", 1, 1, 4);
+		AddPub(&f, Names[i], 1, 0);
+		if (Refs[i] != nullptr) {
+			f.externs.push_back(Refs[i]);
+		}
+		HULIBMEMBER mem;
+		memset(mem.info, 0, sizeof(mem.info));
+		mem.name = Names[i];
+		CHECK(save(&f, &mem.data, &err));
+		lib.lib.members.push_back(mem);
+	}
+	std::vector<LKOBJECT> objs;
+	objs.push_back(Obj("m.o", m));
+	std::vector<LKLIBRARY> libs;
+	libs.push_back(lib);
+	LKCONFIG cfg;
+	initConfig(&cfg);
+	HUFILE out;
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
+	CHECK_EQ(PubAddr(&out, "p1"), 0x8004);
+	CHECK_EQ(PubAddr(&out, "p2"), 0x8008);
+	CHECK_EQ(PubAddr(&out, "p3"), 0x800C);
+	CHECK_EQ(PubAddr(&out, "p0"), 0x8010);
+
+	// p0 だけを前の .A に置くと、見つからない。後ろに置けば、見つかる 
+	low.lib.members.push_back(lib.lib.members[0]);
+	lib.lib.members.erase(lib.lib.members.begin());
+	libs.clear();
+	libs.push_back(low);
+	libs.push_back(lib);
+	m.externs.pop_back();
+	CHECK(!link(&objs, &libs, &cfg, &out, &err));
+	CHECK(err.find("p0") != std::string::npos);
+	libs.push_back(low);
+	CHECK(link(&objs, &libs, &cfg, &out, &err));
 }
 
 static void testErrors(void)
@@ -889,8 +996,8 @@ static void testRom(void)
 	AddSeg(&o, "rtext", 8, 1, 0x20);
 	s = AddSeg(&o, "font", 9, 2, 0x12348);
 	s = AddSeg(&o, "ptr", 11, 2, 8);
-	HURELOC far = { 0, HUREL_FLAG_ABS, HUREL_KIND_WORD32, 9, 0x12344 };
-	HURELOC abs = { 4, HUREL_FLAG_ABS, HUREL_KIND_WORD32, 0, 0x12344 };
+	HURELOC far = { 0, HUREL_FLAG_ABS, HUREL_KIND_WORD32, 9, 0x12344, 0, {} };
+	HURELOC abs = { 4, HUREL_FLAG_ABS, HUREL_KIND_WORD32, 0, 0x12344, 0, {} };
 	r.clear();
 	r.push_back(far);
 	r.push_back(abs);
@@ -963,6 +1070,8 @@ int main(void)
 	testLibrary();
 	testSpecial();
 	testClasses();
+	testOrder();
+	testLibraryOrder();
 	testErrors();
 	testRom();
 	testBss();

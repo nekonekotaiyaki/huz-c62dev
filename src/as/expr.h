@@ -38,6 +38,7 @@
 #include <string>
 #include <vector>
 #include "common/types.h"
+#include "lib/hufile/hucalc.h"
 
 namespace c62dev {
 namespace as {
@@ -49,49 +50,11 @@ enum AsType {
 	ASTYPE_EXT			// リンクするまで決まらない
 };
 
-// 演算子。値は、.o の計算の手順に書く番号（実物の fxas の出力から読み取った）
-enum AsOperator {
-	ASOP_PLUS		= 0x01,
-	ASOP_NEG		= 0x02,
-	ASOP_NOT		= 0x03,		// ~
-	ASOP_HIGH		= 0x04,
-	ASOP_LOW		= 0x05,
-	ASOP_SBYTE		= 0x06,
-	ASOP_REV		= 0x07,
-	ASOP_MUL		= 0x08,
-	ASOP_DIV		= 0x09,
-	ASOP_MOD		= 0x0A,
-	ASOP_SHR		= 0x0B,		// >> lsr
-	ASOP_SHL		= 0x0C,		// << lsl
-	ASOP_ASR		= 0x0D,
-	ASOP_ADD		= 0x0E,
-	ASOP_SUB		= 0x0F,
-	ASOP_EQ			= 0x10,
-	ASOP_NE			= 0x11,
-	ASOP_LT			= 0x12,
-	ASOP_LE			= 0x13,
-	ASOP_GT			= 0x14,
-	ASOP_GE			= 0x15,
-	ASOP_SLT		= 0x16,
-	ASOP_SLE		= 0x17,
-	ASOP_SGT		= 0x18,
-	ASOP_SGE		= 0x19,
-	ASOP_AND		= 0x1A,
-	ASOP_XOR		= 0x1B,
-	ASOP_OR			= 0x1C,
-	ASOP_LAND		= 0x1D,		// &&
-	ASOP_LNOT		= 0x1F,		// !
-	ASOP_HI			= 0x20,
-	ASOP_LO			= 0x21,
-	ASOP_HI1		= 0x23,
-	ASOP_LOR		= 0x100		// ||。.o に書く番号はない（fxas は、決まらない式に使うとエラーにする）
-};
-
 // 計算の手順の1つ。値を積むか、演算子
 struct ASTERM {
 	bool		isOp;
 	bool		isUnary;	// 単項演算子（isOp のとき）
-	AsOperator	op;
+	hufile::HuOperator	op;
 	AsType		type;		// 積む値。ASTYPE_EXT なら value は外部シンボルの番号（呼び出し側が決めたもの）
 	u8			seg;
 	u32			value;

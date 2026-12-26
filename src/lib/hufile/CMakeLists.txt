@@ -3,6 +3,8 @@
 add_library(c62dev_hufile STATIC
 	hufile.h
 	hufile.cpp
+	hucalc.h
+	hucalc.cpp
 	hulib.h
 	hulib.cpp
 )

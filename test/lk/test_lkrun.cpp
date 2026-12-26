@@ -56,7 +56,7 @@ static std::vector<u8> MakeMain(void)
 	s.name = "cseg"; s.flags = 1; s.address = 0; s.kind = HUSEG_KIND_MAKE(1); s.extra = 0; s.size = 6;
 	s.data.assign(6, 0);
 	s.data[2] = 0x00; s.data[3] = 0xAC;
-	HURELOC r = { 2, HUREL_FLAG_REF, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 1 };
+	HURELOC r = { 2, HUREL_FLAG_REF, HUREL_KIND_JAL26, HUREL_SEG_EXTERN, 1, 0, {} };
 	std::vector<HURELOC> rv(1, r);
 	std::string err;
 	encodeRelocs(&rv, &s.cmd, &err);

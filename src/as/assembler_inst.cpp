@@ -408,7 +408,7 @@ bool Assembler::PutField(u32 pos, u32 kind, const ASVALUE *value, u32 *field)
 	}
 	// lo( ) は、符号付き16ビットの場所にも、そのまま入れる（ld.w lo($1FFFF)(r1),r2 など） 
 	const ASTERM *last = &value->terms[value->terms.size() - 1];
-	bool half = last->isOp && (last->op == ASOP_LO);
+	bool half = last->isOp && (last->op == HUOP_LO);
 	s32 v = (s32)value->value;
 	*field = value->value;
 	switch (kind) {

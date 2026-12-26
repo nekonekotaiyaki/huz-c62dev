@@ -59,20 +59,20 @@ void RelocWriter::add(u32 pos, u32 kind, const ASVALUE *value)
 	if (((kind == HUREL_KIND_HALF) || (kind == HUREL_KIND_DISP16)) && last->isOp) {
 		u32 merged = 0;
 		size_t left = count - 1;
-		if (last->op == ASOP_LO) {
+		if (last->op == HUOP_LO) {
 			merged = HUREL_KIND_LO16;
 		}
-		else if (last->op == ASOP_HI) {
+		else if (last->op == HUOP_HI) {
 			merged = HUREL_KIND_HI16;
 		}
-		else if (last->op == ASOP_HI1) {
+		else if (last->op == HUOP_HI1) {
 			merged = HUREL_KIND_HI1;
 		}
-		else if (((last->op == ASOP_AND) || (last->op == ASOP_SHR)) &&
+		else if (((last->op == HUOP_AND) || (last->op == HUOP_SHR)) &&
 				calcTerms(&value->terms[1], count - 2, &rest) &&
 				(rest.type == ASTYPE_ABS)) {
-			if (rest.value == ((last->op == ASOP_AND) ? 0xFFFFu : 16u)) {
-				merged = (last->op == ASOP_AND) ? HUREL_KIND_LO16 : HUREL_KIND_HI16;
+			if (rest.value == ((last->op == HUOP_AND) ? 0xFFFFu : 16u)) {
+				merged = (last->op == HUOP_AND) ? HUREL_KIND_LO16 : HUREL_KIND_HI16;
 				left = 1;
 			}
 		}
@@ -96,9 +96,9 @@ void RelocWriter::add(u32 pos, u32 kind, const ASVALUE *value)
 			return;
 		}
 		last = &(*terms)[count - 1];
-		if ((count >= 3) && last->isOp && ((last->op == ASOP_ADD) || (last->op == ASOP_SUB))) {
+		if ((count >= 3) && last->isOp && ((last->op == HUOP_ADD) || (last->op == HUOP_SUB))) {
 			if (calcTerms(terms->data() + 1, count - 2, &rest) && (rest.type == ASTYPE_ABS) && !rest.isFloat) {
-				u32 v = (last->op == ASOP_ADD) ? rest.value : (0u - rest.value);
+				u32 v = (last->op == HUOP_ADD) ? rest.value : (0u - rest.value);
 				bool wide = ((s32)v < -32768) || ((s32)v > 32767);
 				Put8(wide ? HUREL_FLAG_ADD32 : HUREL_FLAG_ADD16);
 				Put8(kind);

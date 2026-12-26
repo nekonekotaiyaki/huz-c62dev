@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "lib/hufile/hufile.h"
+#include "lib/hufile/hucalc.h"
 
 using namespace c62dev::hufile;
 
@@ -410,6 +411,32 @@ static void testRelocs(void)
 	CHECK(encodeRelocs(&r, &back, &err));
 	CHECK(back == cmd);
 
+	// シンボルに足す数。16ビットは符号つき
+	cmd = Bytes("00 02 82 05 00 01 ff fc 00 04 83 03 00 02 00 01 23 45 00 00");
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK_EQ(r.size(), 2);
+	CHECK_EQ(r[0].kind, HUREL_KIND_DISP16);
+	CHECK_EQ(r[0].seg, HUREL_SEG_EXTERN);
+	CHECK_EQ(r[0].value, 1);
+	CHECK_EQ(r[0].addend, 0xFFFFFFFCu);
+	CHECK_EQ(r[1].addend, 0x12345);
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+
+	// 計算の手順（2 + 外部シンボル1、-(セグメント2 の 0x12344)）
+	cmd = Bytes("00 2c 84 00 00 02 84 ff 00 01 89 0e 88 05 00 04 85 02 00 01 23 44 89 02 88 03 00 00");
+	CHECK(decodeRelocs(&cmd, &r, &err));
+	CHECK_EQ(r.size(), 2);
+	CHECK_EQ(r[0].flag, HUREL_FLAG_STORE);
+	CHECK_EQ(r[0].kind, HUREL_KIND_DISP16);
+	CHECK_EQ(r[0].terms.size(), 3);
+	CHECK(r[0].terms[2].isOp);
+	CHECK_EQ(r[0].terms[2].code, HUOP_ADD);
+	CHECK_EQ(r[1].pos, 0x30);
+	CHECK_EQ(r[1].terms[0].value, 0x12344);
+	CHECK(encodeRelocs(&r, &back, &err));
+	CHECK(back == cmd);
+
 	// 記録なし
 	cmd = Bytes("00 00");
 	CHECK(decodeRelocs(&cmd, &r, &err));
@@ -421,7 +448,21 @@ static void testRelocs(void)
 	CHECK(r.empty());
 
 	// 解釈できないもの
-	cmd = Bytes("00 02 84 00 00 00 00 00");		// フラグ 0x84
+	static const char *Bad[] = {
+		"00 02 84 00 00 00 00 00",						// 計算の手順が、書き込みの前に終わっている
+		"00 02 8a 00 00 00 00 00",						// 知らないフラグ
+		"00 02 84 ff 00 01 89 0e 88 03 00 00",			// + の右がない
+		"00 02 84 ff 00 01 84 00 00 01 88 03 00 00",	// 値が2つ残る
+		"00 02 88 03 00 00",							// 値がない
+		"00 02 84 ff 00 01 88 99 00 00",				// 種類
+		"00 02 82 99 00 01 00 00 00 00",				// 種類
+		"00 02 85 ff 00 00",							// 途中まで
+		"00 02 83 03 00 01 00 00",						// 途中まで
+	};
+	for (size_t i = 0; i < sizeof(Bad) / sizeof(Bad[0]); i++) {
+		cmd = Bytes(Bad[i]);
+		CHECK(!decodeRelocs(&cmd, &r, &err));
+	}
 	CHECK(!decodeRelocs(&cmd, &r, &err));
 	cmd = Bytes("00 02 80 00 99 01 00 00 00 00");	// 種類
 	CHECK(!decodeRelocs(&cmd, &r, &err));
@@ -441,8 +482,8 @@ static void testRelocs(void)
 	CHECK(!decodeRelocs(&cmd, &r, &err));
 
 	// 書き出しの入力エラー
-	HURELOC a = { 4, HUREL_FLAG_REF, HUREL_KIND_LO16, 1, 0 };
-	HURELOC b = { 4, HUREL_FLAG_REF, HUREL_KIND_LO16, 1, 0 };
+	HURELOC a = { 4, HUREL_FLAG_REF, HUREL_KIND_LO16, 1, 0, 0, {} };
+	HURELOC b = { 4, HUREL_FLAG_REF, HUREL_KIND_LO16, 1, 0, 0, {} };
 	std::vector<HURELOC> two;
 	two.push_back(a); two.push_back(b);
 	CHECK(!encodeRelocs(&two, &back, &err));		// 位置が増えていない
@@ -451,7 +492,7 @@ static void testRelocs(void)
 	two.push_back(a);
 	CHECK(!encodeRelocs(&two, &back, &err));		// オフセットが大きい
 	two.clear();
-	a.value = 0; a.flag = 0x82;
+	a.value = 0; a.flag = 0x8A;
 	two.push_back(a);
 	CHECK(!encodeRelocs(&two, &back, &err));		// フラグ
 }
