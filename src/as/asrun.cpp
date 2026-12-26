@@ -66,6 +66,7 @@ static bool ParseArgs(const std::vector<std::string> *args, ASCOMMAND *cmd, std:
 	cmd->fromStdin = false;
 	cmd->help = false;
 	cmd->config.undefExtern = false;
+	cmd->config.longBranch = false;
 	cmd->config.noEscape = false;
 	cmd->config.stamp = 0;
 	for (size_t i = 0; i < args->size(); i++) {
@@ -92,6 +93,9 @@ static bool ParseArgs(const std::vector<std::string> *args, ASCOMMAND *cmd, std:
 		}
 		if (*a == "-u") {
 			cmd->config.undefExtern = true;
+		}
+		else if (*a == "-z") {
+			cmd->config.longBranch = true;
 		}
 		else if (*a == "-e") {
 			cmd->config.noEscape = true;
@@ -133,7 +137,7 @@ void printUsage(FILE *out, const char *prog)
 	fprintf(out, "Usage: %s [options] file\n", prog);
 	fprintf(out, "\t-o file\t\toutput file name\n");
 	fprintf(out, "\t-i path\t\tset include path (not supported)\n");
-	fprintf(out, "\t-z\t\toptimize jump (not supported)\n");
+	fprintf(out, "\t-z\t\toptimize jump\n");
 	fprintf(out, "\t-d symbol\tdefine symbol (not supported)\n");
 	fprintf(out, "\t-x\t\tlocal symbol output (not supported)\n");
 	fprintf(out, "\t-g\t\toutput debug status (not supported)\n");

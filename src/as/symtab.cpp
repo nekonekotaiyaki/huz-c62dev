@@ -69,6 +69,7 @@ ASSYMBOL *SymbolTable::get(const std::string *name)
 	s.value = 0;
 	s.isPublic = false;
 	s.isExtern = false;
+	s.baseReg = -1;
 	s.ready = false;
 	s.externNo = 0;
 	mIndex[*name] = mSymbols.size();

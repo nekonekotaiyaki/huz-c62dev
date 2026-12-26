@@ -11,6 +11,7 @@ add_library(c62dev_as STATIC
 	reloc.cpp
 	assembler.h
 	assembler.cpp
+	assembler_inst.cpp
 	asrun.h
 	asrun.cpp
 	version.h

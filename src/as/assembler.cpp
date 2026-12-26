@@ -2,7 +2,7 @@
 // File		: assembler.cpp
 // Desc		: アセンブラの本体
 //			: パス1で、ラベルの位置とシンボルの値を決める。パス2で、バイト列とリロケーションを作る。
-//			: 1つの命令のバイト数は、オペランドの値で変わらない（命令の展開を入れるまでは）
+//			: 命令の処理は assembler_inst.cpp
 //--------------------------------------------------------------------------------------------------
 #include "assembler.h"
 #include <algorithm>
@@ -34,6 +34,10 @@ const Assembler::DIRECTIVE Assembler::Directives[] = {
 	{ "entry",		&Assembler::DirSymbols,		ASDECL_PUBLIC },
 	{ "extrn",		&Assembler::DirSymbols,		ASDECL_EXTERN },
 	{ "extern",		&Assembler::DirSymbols,		ASDECL_EXTERN },
+	{ "nextrn",		&Assembler::DirSymbols,		ASDECL_EXTERN },
+	{ "nextern",	&Assembler::DirSymbols,		ASDECL_EXTERN },
+	{ "zextrn",		&Assembler::DirZextern,		0 },
+	{ "zextern",	&Assembler::DirZextern,		0 },
 	{ "allpub",		&Assembler::DirAllpub,		0 },
 	{ "db",			&Assembler::DirData,		1 },
 	{ "byte",		&Assembler::DirData,		1 },
@@ -60,16 +64,14 @@ const Assembler::DIRECTIVE Assembler::Directives[] = {
 	{ "dbdef",		&Assembler::DirIgnore,		0 },
 	// FXAS.TXT にあるが、まだ対応していないもの 
 	{ "comm",		&Assembler::DirUnsupported,	0 },
-	{ "nextern",	&Assembler::DirUnsupported,	0 },
-	{ "nextrn",		&Assembler::DirUnsupported,	0 },
-	{ "zextern",	&Assembler::DirUnsupported,	0 },
-	{ "zextrn",		&Assembler::DirUnsupported,	0 },
 	{ "defs",		&Assembler::DirUnsupported,	0 },
 	{ "struct",		&Assembler::DirUnsupported,	0 },
 	{ "ends",		&Assembler::DirUnsupported,	0 },
 	{ "macro",		&Assembler::DirUnsupported,	0 },
 	{ "endm",		&Assembler::DirUnsupported,	0 },
 	{ "local",		&Assembler::DirUnsupported,	0 },
+	{ "push",		&Assembler::DirUnsupported,	0 },
+	{ "pop",		&Assembler::DirUnsupported,	0 },
 	{ "exitm",		&Assembler::DirUnsupported,	0 },
 	{ "rept",		&Assembler::DirUnsupported,	0 },
 	{ "include",	&Assembler::DirUnsupported,	0 },
@@ -113,11 +115,15 @@ Assembler::Assembler()
 	mSeg = 0;
 	mPass = 0;
 	mLine = 0;
+	mStatement = 0;
+	mForward = false;
 	mUndecided = false;
 	mFixed = false;
 	mEnd = false;
 	mAllPublic = false;
 	mUndefExtern = false;
+	mLongBranch = false;
+	mGrown = false;
 	mNoEscape = false;
 }
 //--------------------------------------------------------------------------------------------------
@@ -137,11 +143,9 @@ Assembler::~Assembler()
 //--------------------------------------------------------------------------------------------------
 bool Assembler::assemble(const std::string *source, const ASCONFIG *config, HUFILE *out)
 {
-	mSymbols.clear();
-	mErrors.clear();
 	mExterns.clear();
-	mAllPublic = false;
 	mUndefExtern = config->undefExtern;
+	mLongBranch = config->longBranch;
 	mNoEscape = config->noEscape;
 
 	// 行に分ける。CR と、Ctrl-Z から後ろは捨てる 
@@ -161,8 +165,16 @@ bool Assembler::assemble(const std::string *source, const ASCONFIG *config, HUFI
 		lines[0].erase(0, 3);
 	}
 
-	RunPass(&lines, 1);
-	RunPass(&lines, 2);
+	// -z のときは、届かない条件分岐を広げて、最初からやり直す。広げると、ほかの分岐が届かなくなることがある 
+	mWideBranches.assign(lines.size(), false);
+	do {
+		mSymbols.clear();
+		mErrors.clear();
+		mAllPublic = false;
+		mGrown = false;
+		RunPass(&lines, 1);
+		RunPass(&lines, 2);
+	} while (mGrown);
 	if (mErrors.empty()) {
 		CheckOverlap();
 	}
@@ -214,8 +226,13 @@ void Assembler::RunPass(const std::vector<std::string> *lines, u32 pass)
 	mFiles.clear();
 	mSymbols.beginPass();
 	ResetSegments();
+	if (pass == 1) {
+		SHAPE wide = { ASSHAPE_WIDE, 0 };
+		mShapes.assign(lines->size() * 2, wide);
+	}
 	for (size_t i = 0; (i < lines->size()) && !mEnd; i++) {
 		mLine = (u32)(i + 1);
+		mStatement = i;
 		mUndecided = false;
 		mFixed = false;
 		mError.clear();
@@ -346,11 +363,13 @@ bool Assembler::ProcessLine(const std::string *line)
 		name += "." + toLower(ext);
 	}
 	char next = (cur.pos < line->size()) ? (*line)[cur.pos] : 0;
-	if ((next != 0) && (next != ' ') && (next != '\t') && (next != ';')) {
+	if ((next != 0) && (next != ' ') && (next != '\t') && (next != ';') && (next != '[')) {		// [ は .zextern[gp]
 		return (Fail("bad opecode"));
 	}
-	const ASOPCODE *op = dot ? nullptr : findOpcode(&name);
-	bool ok = (op != nullptr) ? Instruction(&cur, op) : ProcessStatement(&cur, &name);
+	ASOPCODE op;
+	AsSize size;
+	bool inst = !dot && findOpcode(&name, &op, &size);
+	bool ok = inst ? Instruction(&cur, &op, size) : ProcessStatement(&cur, &name);
 	if (!ok) {
 		return (false);
 	}
@@ -484,6 +503,7 @@ bool Assembler::Lookup(const std::string *name, ASTERM *term, std::string *err)
 		return (false);
 	}
 	mUndecided = true;
+	mForward = mForward || !s->isExtern;
 
 	// 番号は、.o に書くときに付ける。ここでは、シンボルの表の番号を入れておく 
 	term->type = ASTYPE_EXT;
@@ -509,341 +529,6 @@ void Assembler::NumberExterns(ASVALUE *value)
 		}
 		t->value = s->externNo;
 	}
-}
-
-//--------------------------------------------------------------------------------------------------
-// 命令 
-//--------------------------------------------------------------------------------------------------
-// TryRegister
-// Desc		: レジスタの名前があれば読む
-// Param	: 位置
-//			: 番号の格納先
-// Return	: 読んだら true。なければ、位置は変わらない
-//--------------------------------------------------------------------------------------------------
-bool Assembler::TryRegister(ASCURSOR *cur, u32 *reg)
-{
-	size_t start = cur->pos;
-	std::string name;
-	if (readName(cur, &name)) {
-		name = toLower(name);
-		int no = findRegister(&name);
-		if (no >= 0) {
-			*reg = (u32)no;
-			return (true);
-		}
-	}
-	cur->pos = start;
-	return (false);
-}
-//--------------------------------------------------------------------------------------------------
-// ReadRegister
-// Desc		: レジスタを読む
-// Param	: 位置
-//			: 番号の格納先
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::ReadRegister(ASCURSOR *cur, u32 *reg)
-{
-	return (TryRegister(cur, reg) ? true : Fail("illegal addressing mode"));
-}
-//--------------------------------------------------------------------------------------------------
-// ReadSystemRegister
-// Desc		: システムレジスタを読む
-// Param	: 位置
-//			: 番号の格納先
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::ReadSystemRegister(ASCURSOR *cur, u32 *reg)
-{
-	std::string name;
-	if (!readName(cur, &name)) {
-		return (Fail("illegal addressing mode"));
-	}
-	name = toLower(name);
-	int no = findSystemRegister(&name);
-	if (no < 0) {
-		return (Fail("illegal addressing mode"));
-	}
-	*reg = (u32)no;
-	return (true);
-}
-//--------------------------------------------------------------------------------------------------
-// ReadComma
-// Desc		: オペランドの区切りを読む
-// Param	: 位置
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::ReadComma(ASCURSOR *cur)
-{
-	return (acceptChar(cur, ',') ? true : Fail("illegal addressing mode"));
-}
-//--------------------------------------------------------------------------------------------------
-// ReadImmediate
-// Desc		: # の付いた式を読む
-// Param	: 位置
-//			: 値
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::ReadImmediate(ASCURSOR *cur, ASVALUE *value)
-{
-	if (!acceptChar(cur, '#')) {
-		return (Fail("illegal addressing mode"));
-	}
-	return (readExpr(cur, value, &mError));
-}
-//--------------------------------------------------------------------------------------------------
-// ReadMemory
-// Desc		: disp(reg)、disp[reg]、(reg)、[reg] を読む。数だけなら、zero レジスタからの番地（ゼロページ）
-// Param	: 位置
-//			: ディスプレースメントの格納先
-//			: レジスタの番号の格納先
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::ReadMemory(ASCURSOR *cur, ASVALUE *disp, u32 *reg)
-{
-	*reg = 0;
-
-	// 先頭のかっこの中がレジスタなら、ディスプレースメントは省略されている（0） 
-	size_t start = cur->pos;
-	for (int i = 0; i < 2; i++) {
-		if (acceptChar(cur, i ? '[' : '(')) {
-			if (TryRegister(cur, reg) && acceptChar(cur, i ? ']' : ')')) {
-				std::string zero = "0";
-				ASCURSOR z = *cur;
-				z.text = &zero;
-				z.pos = 0;
-				return (readExpr(&z, disp, &mError));
-			}
-			cur->pos = start;
-		}
-	}
-	if (acceptChar(cur, '[')) {
-		return (Fail("not supported yet (macro expansion)"));
-	}
-	if (!readExpr(cur, disp, &mError)) {
-		return (false);
-	}
-	for (int i = 0; i < 2; i++) {
-		if (acceptChar(cur, i ? '[' : '(')) {
-			// (reg+)、(-reg) などは、命令の展開 
-			if (!TryRegister(cur, reg) || !acceptChar(cur, i ? ']' : ')')) {
-				return (Fail("illegal addressing format"));
-			}
-			return (true);
-		}
-	}
-	// ゼロページは、-$8000〜$7FFF 
-	if ((disp->type != ASTYPE_ABS) || ((s32)disp->value < -32768) || ((s32)disp->value > 32767)) {
-		return (Fail("illegal addressing mode"));
-	}
-	return (true);
-}
-//--------------------------------------------------------------------------------------------------
-// AddReloc
-// Desc		: リンカーが書き換える場所を記録する（パス2だけ）
-// Param	: 場所
-//			: 書き込み方（HUREL_KIND_*）
-//			: 値
-//--------------------------------------------------------------------------------------------------
-void Assembler::AddReloc(u32 pos, u32 kind, const ASVALUE *value)
-{
-	if (mPass != 2) {
-		return;
-	}
-	RELOC r;
-	r.pos = pos;
-	r.kind = kind;
-	r.value = *value;
-	Current()->relocs.push_back(r);
-}
-//--------------------------------------------------------------------------------------------------
-// PutField
-// Desc		: 命令の中の値を決める。数でなければ、リロケーションを足す
-// Param	: 書き換える場所
-//			: 書き込み方（HUREL_KIND_*）
-//			: 値
-//			: 命令に入れる値の格納先
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::PutField(u32 pos, u32 kind, ASVALUE *value, u32 *field)
-{
-	*field = 0;
-	if (value->isFloat) {
-		return (Fail("illegal operand"));
-	}
-	if (value->isString && (value->text.size() > 4)) {
-		return (Fail("string constant too long"));
-	}
-	if (value->type != ASTYPE_ABS) {
-		AddReloc(pos, kind, value);
-		return (true);
-	}
-	// lo( ) は、符号付き16ビットの場所にも、そのまま入れる（ld.w lo($1FFFF)(r1),r2 など） 
-	const ASTERM *last = &value->terms[value->terms.size() - 1];
-	bool half = last->isOp && (last->op == ASOP_LO);
-	s32 v = (s32)value->value;
-	switch (kind) {
-	case HUREL_KIND_BYTE:
-		if ((v < -128) || (v > 255)) {
-			return (Fail("byte out of range"));
-		}
-		break;
-	case HUREL_KIND_HALF:
-		if ((v < -32768) || (v > 65535)) {
-			return (Fail("word out of range"));
-		}
-		break;
-	case HUREL_KIND_DISP16:
-		if (!half && ((v < -32768) || (v > 32767))) {
-			return (Fail("relative word out of range"));
-		}
-		break;
-	case HUREL_KIND_IMM5:
-		if ((v < 0) || (v > 31)) {
-			return (Fail("immediate bit field over"));
-		}
-		break;
-	default:
-		break;
-	}
-	*field = value->value;
-	return (true);
-}
-//--------------------------------------------------------------------------------------------------
-// PutBranch
-// Desc		: 分岐先までの差を決める。同じセグメントの中でなければ、リロケーションを足す
-// Param	: 命令の位置
-//			: 書き込み方（HUREL_KIND_DISP9 か HUREL_KIND_JAL26）
-//			: 分岐先
-//			: 命令に入れる値の格納先
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::PutBranch(u32 pos, u32 kind, ASVALUE *value, u32 *field)
-{
-	s32 limit = (kind == HUREL_KIND_DISP9) ? 0x100 : 0x2000000;
-	*field = 0;
-	if (value->isFloat || value->isString) {
-		return (Fail("illegal operand"));
-	}
-	bool local = (value->type == ASTYPE_REL) && (value->seg == (mSeg + 1));
-	if ((value->type == ASTYPE_EXT) || ((value->type == ASTYPE_REL) && !local)) {
-		AddReloc(pos, kind, value);
-		return (true);
-	}
-	s32 v = (s32)(local ? (value->value - pos) : value->value);
-	if ((v < -limit) || (v >= limit)) {
-		return (Fail("immediate bit field over"));
-	}
-	if ((v & 1) != 0) {
-		return (Fail("illegal range value"));
-	}
-	if (local) {
-		*field = (u32)v;
-	}
-	else {
-		AddReloc(pos, kind, value);
-	}
-	return (true);
-}
-//--------------------------------------------------------------------------------------------------
-// Instruction
-// Desc		: 機械語命令を処理する
-// Param	: 位置（オペランドの上）
-//			: 命令
-// Return	: 成功なら true
-//--------------------------------------------------------------------------------------------------
-bool Assembler::Instruction(ASCURSOR *cur, const ASOPCODE *op)
-{
-	u32 pos = Current()->size;
-	u32 code = op->code;
-	u32 low = 0;			// 4バイト命令の、2つ目のハーフワード 
-	u32 reg1 = 0;
-	u32 reg2 = 0;
-	u32 field = 0;
-	ASVALUE v;
-	bool ok = true;
-	switch (op->form) {
-	case ASFORM_NONE:
-		break;
-	case ASFORM_REG:
-	case ASFORM_FLOAT:
-		if (acceptChar(cur, '#')) {
-			ok = Fail("not supported yet (macro expansion)");
-			break;
-		}
-		ok = ReadRegister(cur, &reg1) && ReadComma(cur) && ReadRegister(cur, &reg2);
-		if (op->form == ASFORM_FLOAT) {
-			low = code;
-			code = 0xF800;
-		}
-		break;
-	case ASFORM_REGIMM:
-	case ASFORM_REGSHIFT:
-		if (TryRegister(cur, &reg1)) {
-			ok = ReadComma(cur) && ReadRegister(cur, &reg2);
-			break;
-		}
-		skipSpace(cur);
-		ok = ReadImmediate(cur, &v) && ReadComma(cur) && ReadRegister(cur, &reg2);
-		if (!ok) {
-			break;
-		}
-		if (op->form == ASFORM_REGSHIFT) {
-			ok = PutField(pos, HUREL_KIND_IMM5, &v, &field);
-		}
-		// 5ビットに収まらないものと、ラベルは、2命令以上に展開する 
-		else if ((v.type != ASTYPE_ABS) || v.isFloat || ((s32)v.value < -16) || ((s32)v.value > 15)) {
-			ok = Fail("not supported yet (macro expansion)");
-		}
-		else {
-			field = v.value;
-		}
-		code = op->immCode;
-		reg1 = field & 31;
-		break;
-	case ASFORM_SETF:
-		ok = ReadImmediate(cur, &v) && ReadComma(cur) && ReadRegister(cur, &reg2) && PutField(pos, HUREL_KIND_IMM5, &v, &reg1);
-		break;
-	case ASFORM_IMM16:
-	case ASFORM_IMM16S:
-		ok = ReadImmediate(cur, &v) && ReadComma(cur) && ReadRegister(cur, &reg1) && ReadComma(cur) && ReadRegister(cur, &reg2)
-			&& PutField(pos + 2, (op->form == ASFORM_IMM16) ? HUREL_KIND_HALF : HUREL_KIND_DISP16, &v, &low);
-		break;
-	case ASFORM_LOAD:
-		ok = ReadMemory(cur, &v, &reg1) && ReadComma(cur) && ReadRegister(cur, &reg2) && PutField(pos + 2, HUREL_KIND_DISP16, &v, &low);
-		break;
-	case ASFORM_STORE:
-		ok = ReadRegister(cur, &reg2) && ReadComma(cur) && ReadMemory(cur, &v, &reg1) && PutField(pos + 2, HUREL_KIND_DISP16, &v, &low);
-		break;
-	case ASFORM_JMP:
-		ok = ReadRegister(cur, &reg1);
-		break;
-	case ASFORM_BRANCH:
-		ok = readExpr(cur, &v, &mError) && PutBranch(pos, HUREL_KIND_DISP9, &v, &field);
-		code |= field & 0x1FF;
-		break;
-	case ASFORM_JUMP:
-		ok = readExpr(cur, &v, &mError) && PutBranch(pos, HUREL_KIND_JAL26, &v, &field);
-		code |= (field >> 16) & 0x3FF;
-		low = field & 0xFFFF;
-		break;
-	case ASFORM_TRAP:
-		ok = readExpr(cur, &v, &mError) && PutField(pos, HUREL_KIND_IMM5, &v, &reg1);
-		break;
-	case ASFORM_LDSR:
-		ok = ReadRegister(cur, &reg2) && ReadComma(cur) && ReadSystemRegister(cur, &reg1);
-		break;
-	case ASFORM_STSR:
-		ok = ReadSystemRegister(cur, &reg1) && ReadComma(cur) && ReadRegister(cur, &reg2);
-		break;
-	}
-
-	// 失敗しても、大きさは進める（後ろの行に、余分なエラーを出さない） 
-	bool placed = PutData(code | (reg2 << 5) | reg1, 2);
-	if (opcodeSize(op) == 4) {
-		placed = PutData(low, 2) && placed;
-	}
-	return (ok && placed);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -1111,6 +796,34 @@ bool Assembler::DirSymbols(ASCURSOR *cur, u32 arg)
 		if (arg != ASDECL_PUBLIC) {
 			s->isExtern = true;
 		}
+	} while (acceptChar(cur, ','));
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// DirZextern
+// Desc		: .zextrn、.zextern [レジスタ] シンボル[,シンボル]...。レジスタからの差が16ビットに収まるシンボル。
+//			: レジスタを省略したら zero
+// Param	: 位置
+//			: （使わない）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::DirZextern(ASCURSOR *cur, u32 arg)
+{
+	(void)arg;
+	mFixed = true;
+	u32 reg = 0;
+	if (acceptChar(cur, '[') && (!ReadRegister(cur, &reg) || !acceptChar(cur, ']'))) {
+		return (Fail("illegal operand"));
+	}
+	size_t start = cur->pos;
+	if (!DirSymbols(cur, ASDECL_EXTERN)) {
+		return (false);
+	}
+	cur->pos = start;
+	do {
+		std::string name;
+		readName(cur, &name);
+		mSymbols.get(&name)->baseReg = (int)reg;
 	} while (acceptChar(cur, ','));
 	return (true);
 }

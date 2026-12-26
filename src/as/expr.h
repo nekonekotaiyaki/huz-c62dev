@@ -143,6 +143,15 @@ bool readExpr(ASCURSOR *cur, ASVALUE *value, std::string *err);
 // 計算の手順（の一部）を計算する。ちょうど1つの値になれば true（結果に、手順は入らない）
 bool calcTerms(const ASTERM *terms, size_t count, ASVALUE *value);
 
+// 計算の手順の中で、数になる部分を、1つの数にまとめる（e1*(2+3) を e1*5 に）
+void foldTerms(ASVALUE *value);
+
+// 値を、数にする
+void setNumber(ASVALUE *value, u32 number);
+
+// 符号を反転する（2の補数）
+bool negate(ASVALUE *value, std::string *err);
+
 // 演算子の名前か（ラベルに使えない）
 bool isOperatorName(const std::string *name);
 

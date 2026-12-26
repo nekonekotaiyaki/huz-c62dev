@@ -8,15 +8,16 @@
 //   1桁目から始まる名前は、ラベル（: は省略できる）。2桁目以降のラベルには : が要る。:: は、外部からも見えるラベル
 //   1桁目が # の行は、コメント。Ctrl-Z から後ろは読まない
 // 【対応するもの】
-//   命令: V810 の機械語命令すべて（optable.h）
+//   命令: V810 の機械語命令すべて（optable.h）と、命令の展開（FXAS.TXT の第6章。assembler_inst.cpp）
 //   疑似命令（先頭の . は省略できる）:
-//     .seg .defseg .text .data .bss .align .globl .public .entry .extrn .extern .allpub .equ .set = .end
+//     .seg .defseg .text .data .bss .align .globl .public .entry .extrn .extern .nextrn .nextern .zextrn .zextern
+//     .allpub .equ .set = .end
 //     .db .byte .dh .hword .dw .word .ds .space .str .ascii .strz .lcomm .file .fail
 //     .ln .sline .line .bgnf .endf .bgnb .endb .dbdef（ソースデバッグ用。-g が未対応なので、読み飛ばす）
 //   標準のセグメント: cseg、dseg、bseg、zseg、gdseg、gbseg（番号は 1 から順。.defseg のものは 7 から）
 // 【未対応（エラーにする）】
-//   - 命令の展開（FXAS.TXT の第6章）: 5ビットに収まらない mov、add、cmp、ラベルのアドレスの mov、lea、jeq など
-//   - マクロ、.include、.binclude、.if など、.rept、.struct、.defs、_if など、.zextern、.nextern、リスト制御
+//   - push、pop（FXAS.TXT の 6.5）
+//   - マクロ、.include、.binclude、.if など、.rept、.struct、.defs、_if など、リスト制御
 //   - .comm（fxas の .o には、大きさがどこにも入らなかったため）
 // 【CAUTION】（資料にないので、実物の fxas の出力に合わせたもの）
 //   - 各セグメントの最後は、4の倍数まで 0 で埋める
@@ -25,6 +26,7 @@
 //   - .file は、.o のデバッグ情報の表に「FF 02、文字列の位置(4バイト)」の1件を足す。表の最後には、0 を2バイト置く
 //   - .globl、.extrn で宣言したが、使わなかった外部シンボルは、.o に書かない。外部シンボルの番号は、
 //     セグメントの順（同じセグメントの中では、使った順）
+//   - .nextern は、.extern と同じ
 //   - 命令と疑似命令の名前は、大文字でも小文字でもよい
 //   - 符号付き16ビットの場所でも、lo( ) の結果は 0xFFFF まで入る
 // 【fxas と違えたもの】
@@ -53,6 +55,7 @@ namespace as {
 
 struct ASCONFIG {
 	bool	undefExtern;	// -u。定義のないシンボルを、外部のシンボルとして扱う
+	bool	longBranch;		// -z。届かない条件分岐（bcond と br）を、jcond と jr の形に広げる
 	bool	noEscape;		// -e。文字列の \ を、普通の文字にする
 	u32		stamp;			// .o に入れる日時（1970年からの秒数）
 };
@@ -92,6 +95,48 @@ private:
 		std::vector<u8>	data;		// bss なら空
 		std::vector<RELOC>	relocs;	// 位置の順
 	};
+	// 値を作る命令の選び方（assembler_inst.cpp の冒頭）
+	enum AsShape {
+		ASSHAPE_IMM5 = 0,	// -16〜15 の数
+		ASSHAPE_IMM16,		// -32768〜32767 の数
+		ASSHAPE_HIGH,		// 下位16ビットが 0 の数
+		ASSHAPE_NUMBER,		// ほかの数
+		ASSHAPE_BASE,		// レジスタからの差が16ビットに収まるシンボル（ゼロページ、gp 相対）
+		ASSHAPE_WIDE		// 32ビットのシンボルと、まだ値の決まらないもの
+	};
+	struct SHAPE {
+		AsShape		kind;
+		u32			reg;		// ASSHAPE_BASE のレジスタ
+	};
+	enum AsOperandKind {
+		ASOPERAND_REGISTER = 0,
+		ASOPERAND_SYSTEM,		// システムレジスタ
+		ASOPERAND_IMMEDIATE,	// #値
+		ASOPERAND_MEMORY,		// 値(reg)、値[reg]
+		ASOPERAND_DIRECT,		// 値
+		ASOPERAND_INDIRECT		// 値[target]
+	};
+	enum AsStep {
+		ASSTEP_NONE = 0,
+		ASSTEP_PRE_INC,			// (+reg)
+		ASSTEP_PRE_DEC,			// (-reg)
+		ASSTEP_POST_INC,		// (reg+)
+		ASSTEP_POST_DEC			// (reg-)
+	};
+	struct OPERAND {
+		AsOperandKind	kind;
+		u32				reg;
+		AsStep			step;
+		ASVALUE			value;
+		ASVALUE			target;
+		SHAPE			shape;		// value の作り方（ASOPERAND_IMMEDIATE と ASOPERAND_DIRECT）
+	};
+	// ld、st の1命令で使える形のアドレス
+	struct ADDRESS {
+		u32				reg;
+		const ASVALUE	*disp;
+		u32				kind;		// HUREL_KIND_*
+	};
 	struct DIRECTIVE {
 		const char	*name;
 		bool		(Assembler::*func)(ASCURSOR *cur, u32 arg);
@@ -114,17 +159,41 @@ private:
 	bool Lookup(const std::string *name, ASTERM *term, std::string *err);
 	void NumberExterns(ASVALUE *value);
 
-	// 命令
-	bool Instruction(ASCURSOR *cur, const ASOPCODE *op);
-	bool ReadRegister(ASCURSOR *cur, u32 *reg);
+	// 命令（assembler_inst.cpp）
+	bool Instruction(ASCURSOR *cur, const ASOPCODE *op, AsSize size);
+	bool InstMov(ASCURSOR *cur, AsSize size);
+	bool InstCalc(ASCURSOR *cur, const ASOPCODE *op, AsSize size);
+	bool InstLea(ASCURSOR *cur);
+	bool InstNeg(ASCURSOR *cur);
+	bool CalcRegister(const ASOPCODE *op, AsSize size, OPERAND *src, u32 reg);
+	bool CalcImmediate(const ASOPCODE *op, AsSize size, OPERAND *src);
+
 	bool TryRegister(ASCURSOR *cur, u32 *reg);
+	bool TryBase(ASCURSOR *cur, OPERAND *op);
+	bool ReadRegister(ASCURSOR *cur, u32 *reg);
 	bool ReadSystemRegister(ASCURSOR *cur, u32 *reg);
 	bool ReadImmediate(ASCURSOR *cur, ASVALUE *value);
-	bool ReadMemory(ASCURSOR *cur, ASVALUE *disp, u32 *reg);
+	bool ReadOperand(ASCURSOR *cur, OPERAND *op, u32 index);
 	bool ReadComma(ASCURSOR *cur);
+	void Classify(ASVALUE *value, u32 index, SHAPE *shape);
+
+	bool CheckAt(u32 reg);
+	bool LoadImmediate(const OPERAND *op, AsSize size, u32 reg);
+	bool LoadMemory(const OPERAND *op, u32 code, AsSize size, bool canUseAt, u32 reg);
+	bool StoreMemory(const OPERAND *op, u32 code, AsSize size, bool canUseAt, u32 reg);
+	bool ResolveAddress(const OPERAND *op, bool canUseAt, ADDRESS *addr);
+	bool PutStep(const OPERAND *op, AsSize size, bool before);
+	bool PutZeroExtend(AsSize size, u32 reg);
+	bool PutCalc(const ASOPCODE *op, AsSize size, u32 reg1, u32 reg2);
+
 	void AddReloc(u32 pos, u32 kind, const ASVALUE *value);
-	bool PutField(u32 pos, u32 kind, ASVALUE *value, u32 *field);
-	bool PutBranch(u32 pos, u32 kind, ASVALUE *value, u32 *field);
+	bool PutField(u32 pos, u32 kind, const ASVALUE *value, u32 *field);
+	bool PutBranch(u32 pos, u32 kind, const ASVALUE *value, u32 *field);
+	bool PutJump(u32 code, const ASVALUE *value);
+	bool PutCondition(u32 condition, const ASVALUE *value);
+	bool PutImm16(u32 code, const ASVALUE *value, u32 kind, u32 reg1, u32 reg2);
+	bool PutImm5(u32 code, const ASVALUE *value, u32 kind, u32 reg2);
+	bool PutReg(u32 code, u32 reg1, u32 reg2);
 
 	// 疑似命令
 	bool DirSeg(ASCURSOR *cur, u32 arg);
@@ -132,6 +201,7 @@ private:
 	bool DirClass(ASCURSOR *cur, u32 arg);
 	bool DirAlign(ASCURSOR *cur, u32 arg);
 	bool DirSymbols(ASCURSOR *cur, u32 arg);
+	bool DirZextern(ASCURSOR *cur, u32 arg);
 	bool DirAllpub(ASCURSOR *cur, u32 arg);
 	bool DirData(ASCURSOR *cur, u32 arg);
 	bool DirSpace(ASCURSOR *cur, u32 arg);
@@ -163,11 +233,17 @@ private:
 	std::string				mError;			// 今の行のエラーの理由
 	u32						mPass;			// 1 か 2
 	u32						mLine;
+	size_t					mStatement;		// 今の行の番号（0から。パス1とパス2で同じ）
+	std::vector<SHAPE>		mShapes;		// パス1で決めた、値の作り方（1行に2つ）
+	bool					mForward;		// 今のオペランドで、まだ定義のないシンボルを使った（パス1）
 	bool					mUndecided;		// 今の行で、まだ値の決まらないシンボルを使った（パス1）
 	bool					mFixed;			// パス1でも値が決まっていないといけない行（.ds、.equ など）
 	bool					mEnd;			// .end があった
 	bool					mAllPublic;
 	bool					mUndefExtern;
+	bool					mLongBranch;	// -z
+	std::vector<bool>		mWideBranches;	// 広げた条件分岐の行
+	bool					mGrown;			// 今回のパスで、広げる行が増えた
 	bool					mNoEscape;
 };
 
