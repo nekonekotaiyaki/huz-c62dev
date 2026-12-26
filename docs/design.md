@@ -38,8 +38,10 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
 - 動作と CAUTION は `src/lk/linker.h` の冒頭に書いた（セグメントの並び、_E の意味、gp 相対、加算値、デバッグ情報）。
 - LIST1.O + PIOLIB.A をリンクした結果は、LIST1.EX（セグメントの内容、アドレス、公開シンボル）と一致する。
   デバッグ情報は出力していない。
-- 本のサンプルの 3DTEST、3DTEST2、STEST は、手元にない部品（_startup.o の古い版、LIBCMN73.A、LIBM.A）を、実物の .EX の中身で
-  補ってリンクし、.EX と比べた。全セグメントの並び、番号、アドレス、中身と、公開シンボルの並びと形が一致する。
+- 実物の .EX と比べた結果。全セグメントの並び、番号、アドレス、中身と、公開シンボルの並びと形が、すべて一致する。
+  - 本のサンプル4本（3DTEST、3DTEST2、STEST、ROLLOUT）: `.o` と `.A` は実物。_startup.o だけ版が違うので、.EX の中身で補った
+  - SDK のサンプル20本（AGL 10本、ASL 8本、ADPPLAY、BULLYOFF）: `.o` がないので、プログラム本体を .EX から取り出し、
+    SDK の _startup.o、_stack.o、`.A` と、付属の LINKFILE、MK.BAT と同じ指定でリンクし直した
 - 計算の手順（`e-f` など）は、`lib/hufile/hucalc.*` で計算する。アセンブラの式と同じもの。`test/as/test_aslk.cpp` で、
   アセンブラが値まで決めた結果と、リンカーが決めた結果を比べている。
 - SDK の .A 7本は、全部の部品をリンクできる。
