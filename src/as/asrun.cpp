@@ -18,6 +18,7 @@ struct ASCOMMAND {
 	std::string	output;		// 空なら、指定なし
 	bool		fromStdin;
 	bool		help;
+	std::vector<std::string>	paths;		// -i
 	ASCONFIG	config;
 };
 
@@ -37,6 +38,47 @@ static bool ReadAll(FILE *fp, std::string *out)
 		out->append(buf, n);
 	}
 	return (ferror(fp) == 0);
+}
+//--------------------------------------------------------------------------------------------------
+// ReadInclude
+// Desc		: .include などのファイルを読む（ASReadFunc）。今のフォルダー、-i のフォルダーの順に探す
+// Param	: 名前
+//			: 格納先
+//			: コマンドラインの解釈の結果（ASCOMMAND）
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool ReadInclude(const std::string *name, std::string *data, void *user)
+{
+	const std::vector<std::string> *paths = &((const ASCOMMAND *)user)->paths;
+	for (size_t i = 0; i <= paths->size(); i++) {
+		std::string path = (i == 0) ? *name : ((*paths)[i - 1] + "/" + *name);
+		for (size_t k = 0; k < path.size(); k++) {
+			path[k] = (path[k] == '\\') ? '/' : path[k];
+		}
+		FILE *fp = fopen(path.c_str(), "rb");
+		if (fp == nullptr) {
+			continue;
+		}
+		bool ok = ReadAll(fp, data);
+		fclose(fp);
+		if (ok) {
+			return (true);
+		}
+	}
+	return (false);
+}
+//--------------------------------------------------------------------------------------------------
+// IsSymbol
+// Desc		: シンボルの名前に使えるか
+// Param	: 名前
+// Return	: 使えるなら true
+//--------------------------------------------------------------------------------------------------
+static bool IsSymbol(const std::string *name)
+{
+	ASCURSOR cur = {};
+	std::string word;
+	cur.text = name;
+	return (readName(&cur, &word) && (word == *name));
 }
 //--------------------------------------------------------------------------------------------------
 // DefaultOutput
@@ -65,10 +107,9 @@ static bool ParseArgs(const std::vector<std::string> *args, ASCOMMAND *cmd, std:
 {
 	cmd->fromStdin = false;
 	cmd->help = false;
-	cmd->config.undefExtern = false;
-	cmd->config.longBranch = false;
-	cmd->config.noEscape = false;
-	cmd->config.stamp = 0;
+	initConfig(&cmd->config);
+	cmd->config.readFile = ReadInclude;
+	cmd->config.user = cmd;
 	for (size_t i = 0; i < args->size(); i++) {
 		const std::string *a = &(*args)[i];
 		if ((a->size() < 2) || ((*a)[0] != '-')) {
@@ -79,15 +120,29 @@ static bool ParseArgs(const std::vector<std::string> *args, ASCOMMAND *cmd, std:
 			cmd->input = *a;
 			continue;
 		}
-		if ((*a)[1] == 'o') {
-			cmd->output = a->substr(2);
-			if (cmd->output.empty()) {
+		char kind = (*a)[1];
+		if ((kind == 'o') || (kind == 'i') || (kind == 'd')) {
+			std::string value = a->substr(2);
+			if (value.empty()) {
 				if ((i + 1) >= args->size()) {
-					*err = "no file name for -o";
+					*err = std::string("no name for -") + kind;
 					return (false);
 				}
 				i++;
-				cmd->output = (*args)[i];
+				value = (*args)[i];
+			}
+			if (kind == 'o') {
+				cmd->output = value;
+			}
+			else if (kind == 'i') {
+				cmd->paths.push_back(value);
+			}
+			else {
+				if (!IsSymbol(&value)) {
+					*err = "illegal symbol name (" + value + ")";
+					return (false);
+				}
+				cmd->config.defines.push_back(value);
 			}
 			continue;
 		}
@@ -136,9 +191,9 @@ void printUsage(FILE *out, const char *prog)
 {
 	fprintf(out, "Usage: %s [options] file\n", prog);
 	fprintf(out, "\t-o file\t\toutput file name\n");
-	fprintf(out, "\t-i path\t\tset include path (not supported)\n");
+	fprintf(out, "\t-i path\t\tset include path\n");
 	fprintf(out, "\t-z\t\toptimize jump\n");
-	fprintf(out, "\t-d symbol\tdefine symbol (not supported)\n");
+	fprintf(out, "\t-d symbol\tdefine symbol\n");
 	fprintf(out, "\t-x\t\tlocal symbol output (not supported)\n");
 	fprintf(out, "\t-g\t\toutput debug status (not supported)\n");
 	fprintf(out, "\t-e\t\tstring escape character skip\n");
@@ -188,7 +243,7 @@ int run(const std::vector<std::string> *args, FILE *in, FILE *out, FILE *errOut)
 		const std::vector<ASERROR> *errors = assembler.errors();
 		for (size_t i = 0; i < errors->size(); i++) {
 			const ASERROR *e = &(*errors)[i];
-			fprintf(errOut, "\"%s\", line %u: %s error\n", name.c_str(), e->line, e->message.c_str());
+			fprintf(errOut, "\"%s\", line %u: %s error\n", e->file.empty() ? name.c_str() : e->file.c_str(), e->line, e->message.c_str());
 			if (!e->source.empty()) {
 				fprintf(errOut, "%s\n", e->source.c_str());
 			}

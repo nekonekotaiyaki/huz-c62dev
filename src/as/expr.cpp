@@ -84,12 +84,12 @@ static bool SetError(std::string *err, const char *msg)
 	return (false);
 }
 //--------------------------------------------------------------------------------------------------
-// IsNameTop
+// isNameTop
 // Desc		: 名前の1文字目に使えるか
 // Param	: 文字 
 // Return	: 真偽 
 //--------------------------------------------------------------------------------------------------
-static bool IsNameTop(char c)
+bool isNameTop(char c)
 {
 	return (((c >= 'A') && (c <= 'Z')) || ((c >= 'a') && (c <= 'z')) || (c == '_') || (c == '?') || (c == '@'));
 }
@@ -104,14 +104,14 @@ static bool IsDigit(char c)
 	return ((c >= '0') && (c <= '9'));
 }
 //--------------------------------------------------------------------------------------------------
-// IsNameChar
+// isNameChar
 // Desc		: 名前の2文字目以降に使えるか
 // Param	: 文字 
 // Return	: 真偽 
 //--------------------------------------------------------------------------------------------------
-static bool IsNameChar(char c)
+bool isNameChar(char c)
 {
-	return (IsNameTop(c) || IsDigit(c));
+	return (isNameTop(c) || IsDigit(c));
 }
 //--------------------------------------------------------------------------------------------------
 // Peek
@@ -224,14 +224,32 @@ bool acceptChar(ASCURSOR *cur, char c)
 bool readName(ASCURSOR *cur, std::string *name)
 {
 	skipSpace(cur);
-	if (!IsNameTop(Peek(cur))) {
+	if (!isNameTop(Peek(cur))) {
 		return (false);
 	}
 	size_t top = cur->pos;
-	while (IsNameChar(Peek(cur))) {
+	while (isNameChar(Peek(cur))) {
 		cur->pos++;
 	}
 	*name = cur->text->substr(top, cur->pos - top);
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// readSymbol
+// Desc		: シンボルの名前（.name も）を読む
+// Param	: 位置
+//			: 格納先（. も入る）
+// Return	: 名前があれば true
+//--------------------------------------------------------------------------------------------------
+bool readSymbol(ASCURSOR *cur, std::string *name)
+{
+	skipSpace(cur);
+	if ((Peek(cur) != '.') || !isNameTop(Peek(cur, 1))) {
+		return (readName(cur, name));
+	}
+	cur->pos++;
+	readName(cur, name);
+	name->insert(0, ".");
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
@@ -515,7 +533,7 @@ static bool ReadFloat(ASCURSOR *cur, ASVALUE *v)
 		while (IsDigit(Peek(cur, m))) {
 			m++;
 		}
-		if ((m > top) && !IsNameChar(Peek(cur, m))) {
+		if ((m > top) && !isNameChar(Peek(cur, m))) {
 			real = true;
 			n = m;
 		}
@@ -555,7 +573,7 @@ static bool ReadNumber(ASCURSOR *cur, ASVALUE *v, std::string *err)
 		cur->pos++;
 	}
 	size_t start = cur->pos;
-	while (IsNameChar(Peek(cur))) {
+	while (isNameChar(Peek(cur))) {
 		cur->pos++;
 	}
 	std::string text = toLower(cur->text->substr(start, cur->pos - start));
@@ -616,7 +634,7 @@ static bool ReadPrimary(ASCURSOR *cur, int depth, ASVALUE *v, std::string *err)
 	if (IsDigit(c) || (c == '$') || (c == '\\') || (c == '%') || ((c == '.') && IsDigit(Peek(cur, 1)))) {
 		return (ReadNumber(cur, v, err));
 	}
-	if ((c == '.') || (c == '*')) {
+	if (((c == '.') && !isNameTop(Peek(cur, 1))) || (c == '*')) {
 		cur->pos++;
 		v->type = ASTYPE_REL;
 		v->seg = cur->seg;
@@ -625,7 +643,7 @@ static bool ReadPrimary(ASCURSOR *cur, int depth, ASVALUE *v, std::string *err)
 		return (true);
 	}
 	std::string name;
-	if (!readName(cur, &name)) {
+	if (!readSymbol(cur, &name)) {
 		return (SetError(err, "illegal operand"));
 	}
 	ASTERM t;
@@ -659,8 +677,8 @@ static const ASOPNAME *FindOp(const ASCURSOR *cur, int level, size_t *size)
 		skip++;
 	}
 	size_t len = 0;
-	if (IsNameTop(Peek(cur, skip))) {
-		while (IsNameChar(Peek(cur, skip + len))) {
+	if (isNameTop(Peek(cur, skip))) {
+		while (isNameChar(Peek(cur, skip + len))) {
 			len++;
 		}
 	}
@@ -672,7 +690,7 @@ static const ASOPNAME *FindOp(const ASCURSOR *cur, int level, size_t *size)
 			continue;
 		}
 		// 記号は、長いものから順に見て、最初に合ったもの（& と && を間違えない）
-		bool hit = (len != 0) ? (word == o->name) : (!IsNameTop(o->name[0]) && (word.compare(0, n, o->name) == 0));
+		bool hit = (len != 0) ? (word == o->name) : (!isNameTop(o->name[0]) && (word.compare(0, n, o->name) == 0));
 		if (hit) {
 			*size = skip + n;
 			return ((o->level == level) ? o : nullptr);

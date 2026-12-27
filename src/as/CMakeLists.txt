@@ -9,9 +9,12 @@ add_library(c62dev_as STATIC
 	symtab.cpp
 	reloc.h
 	reloc.cpp
+	source.h
+	source.cpp
 	assembler.h
 	assembler.cpp
 	assembler_inst.cpp
+	assembler_pre.cpp
 	asrun.h
 	asrun.cpp
 	version.h

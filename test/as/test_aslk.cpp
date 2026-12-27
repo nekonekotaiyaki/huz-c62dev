@@ -33,7 +33,8 @@ static bool Link(const std::string *src, size_t count, std::string *err, HUFILE 
 	std::vector<lk::LKOBJECT> objs;
 	for (size_t i = 0; i < count; i++) {
 		as::Assembler a;
-		as::ASCONFIG c = { false, false, false, 0 };
+		as::ASCONFIG c;
+		as::initConfig(&c);
 		lk::LKOBJECT o;
 		o.name = "t" + std::to_string(i) + ".o";
 		HUFILE f;

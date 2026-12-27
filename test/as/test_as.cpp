@@ -29,10 +29,43 @@ static std::string Hex(const std::vector<u8> *v)
 	return (s);
 }
 
+// .include などのファイル。chain1〜chain17 は、次の番号をインクルードする
+static bool ReadTestFile(const std::string *name, std::string *data, void *user)
+{
+	static const struct {
+		const char	*name;
+		std::string	data;
+	} Files[] = {
+		{ "one.inc",	"\tdb 1\n" },
+		{ "sub/two.inc", "\xEF\xBB\xBF\tdb 2\r\n\x1A\tdb 3\n" },
+		{ "err.inc",	"\tnop\n\tfoo\n" },
+		{ "mac.inc",	"im\tmacro x\n\tdb x\n\tendm\n" },
+		{ "endif.inc",	"\tdb 7\n\tendif\n" },
+		{ "exitm.inc",	"\tdb 1\n\texitm\n\tdb 2\n" },
+		{ "a.bin",		std::string("\x01\x00\x1A\x04\x05", 5) },
+	};
+	(void)user;
+	for (size_t i = 0; i < sizeof(Files) / sizeof(Files[0]); i++) {
+		if (*name == Files[i].name) {
+			*data = Files[i].data;
+			return (true);
+		}
+	}
+	int no;
+	if (sscanf(name->c_str(), "chain%d", &no) == 1) {
+		*data = (no < 17) ? ("\tinclude chain" + std::to_string(no + 1) + "\n\tdb 1\n") : std::string("\tdb 9\n");
+		return (true);
+	}
+	return (false);
+}
+
 static bool Assemble(const std::string &src, HUFILE *out, std::string *err)
 {
 	Assembler a;
-	ASCONFIG c = { false, false, false, 0 };
+	ASCONFIG c;
+	initConfig(&c);
+	c.readFile = ReadTestFile;
+	c.defines.push_back("OPTION");
 	bool ok = a.assemble(&src, &c, out);
 	err->clear();
 	if (!ok) {
@@ -311,7 +344,9 @@ static void testLongBranch(void)
 {
 	Assembler a;
 	HUFILE f;
-	ASCONFIG c = { false, true, false, 0 };
+	ASCONFIG c;
+	initConfig(&c);
+	c.longBranch = true;
 	std::string src = "\tbz x\n\tbz x\n\tds 252\nx:\n\tds 256\n\tbr x\n\tbr x\n";
 	CHECK(a.assemble(&src, &c, &f));
 	// 1つ目は 6 バイトに広がる。2つ目は、届くので 2 バイトのまま 
@@ -347,6 +382,23 @@ static void testLabel(void)
 	CHECK_STR(Bytes("; \x82\xA0\n"), "1:source is not UTF-8");
 }
 
+// . で始まる名前は、直前のラベルの中だけの名前
+static void testScope(void)
+{
+	HUFILE f;
+	std::string err;
+	CHECK_STR(Bytes("x:\tdb 1\n.l:\tdb .l-x\ny\tdb 3\n.l\tdb .l-x\n"), "01010303");
+	CHECK_STR(Bytes("x:\tdb .l-.-1\n\tdb 0\n.l:\n"), "01000000");
+	CHECK_STR(Bytes("x:\n.k equ 2\n@a:\nz equ 9\n\tdb .k\ny:\n.k = 4\n\tdb .k\n"), "02040000");
+	CHECK_STR(Bytes("a:\n.a:\n.a:\n"), "3:multi definition");
+	CHECK_STR(Bytes("x:\n.l:\ny:\n\tdw .l\n"), "4:undefined symbol (y.l)");
+	CHECK_STR(Bytes("x:\n.l:\tifdef .l\n\tdb 1\n\tendif\ny:\tifdef .l\n\tdb 2\n\tendif\n"), "01000000");
+	CHECK_STR(Bytes(".db 5\n"), "05000000");
+	CHECK_STR(Bytes("\tdb .+4-.\n"), "04000000");
+	CHECK(Assemble("x:\n.a::\tdb 1\n\tglobl .b\n.b:\tdb 2\n", &f, &err));
+	CHECK((f.publics.size() == 2) && (f.publics[0].name == "x.a") && (f.publics[1].name == "x.b"));
+}
+
 static void testData(void)
 {
 	CHECK_STR(Bytes("\tdb 1,-1,\"a;\\n\",'b'\n"), "01FF613B0A620000");
@@ -361,7 +413,7 @@ static void testData(void)
 	CHECK_STR(Bytes("\tds x\nx equ 1\n"), "1:expression not decide");
 	CHECK_STR(Bytes("\tdb 1,\n"), "1:illegal operand");
 	CHECK_STR(Bytes("\tfail \"stop\"\n"), "1:stop");
-	CHECK_STR(Bytes("\tmacro\n"), "1:not supported yet");
+	CHECK_STR(Bytes("\tstruct\n"), "1:not supported yet");
 
 	// 日本語は Shift-JIS になる。「表」の2バイト目は \ と同じ 5C 
 	CHECK_STR(Bytes("\tdb \"\xE8\xA1\xA8\\n\"\n"), "955C0A00");
@@ -492,7 +544,11 @@ static void testOption(void)
 {
 	Assembler a;
 	HUFILE f;
-	ASCONFIG c = { true, false, true, 0x12345678 };
+	ASCONFIG c;
+	initConfig(&c);
+	c.undefExtern = true;
+	c.noEscape = true;
+	c.stamp = 0x12345678;
 	std::string src = "\tdw zz\n\tdb \"\\n\"\n";
 	CHECK(a.assemble(&src, &c, &f));
 	CHECK(f.stamp == 0x12345678);
@@ -517,6 +573,165 @@ static void testOption(void)
 	CHECK(a.errors()->empty());
 }
 
+// 期待する値は、実物の fxas の出力と、FXAS.TXT の例から
+static void testMacroText(void)
+{
+	// FXAS.TXT の 4.6 の例 
+	CHECK_STR(Bytes("mac macro x,y\n\tmov x,at\n\tmov y,x\n\tmov at,y\n\tendm\n\tmac rg0,hsp\n"), Bytes("\tmov rg0,at\n\tmov hsp,rg0\n\tmov at,hsp\n"));
+	CHECK_STR(Bytes("mac macro dir\n\tsh&dir& rg0,rg1\n\tendm\n\tmac l\n"), Bytes("\tshl rg0,rg1\n"));
+	CHECK_STR(Bytes("mac macro string\n\tstr \"This is &string& string.\"\n\tendm\n\tmac 1st\n"), Bytes("\tstr \"This is 1st string.\"\n"));
+
+	// 置き換え 
+	CHECK_STR(Bytes("x1 equ 9\nm .macro x\n\tdb x,x1,x&x&1,x & 3,0x1 ; x\n\t.endm\n\tm 1\n"), "01096F0101000000");
+	CHECK_STR(Bytes("m macro x,y\n\tdb x&y,&x&&y&,7%y\n\tendm\n\tm 6,3\n"), "023F0100");
+	CHECK_STR(Bytes("m macro x\n\tstr \"A & x &x& &y&\",'x','&x&'\n\tendm\n\tm 1\n"), Bytes("\tstr \"A & x 1 &y&\",'x','1'\n"));
+	CHECK_STR(Bytes("m macro x\n\tstr \"\\\"x &x&\"\n\tendm\n\tm 1\n"), "22782031");
+	CHECK_STR(Bytes("m macro x\n\tdb X\n\tendm\nX equ 2\n\tm 1\n"), "02000000");
+	CHECK_STR(Bytes("m macro x\n\tstr \"&x&\"\n\tendm\n\tm \xE8\xA1\xA8\n"), "955C0000");
+	CHECK_STR(Bytes("m macro n\nl&n&:\tdb n\n\tdb l&n&-l3\n\tendm\n\tm 3\n\tm 4\n"), "03000402");
+
+	// 実引数 
+	CHECK_STR(Bytes("m macro x,y\n\tstr x\n\tdb y\n\tendm\n\tm \"a,;b\",3 ; c\n"), "612C3B6203000000");
+	CHECK_STR(Bytes("m macro x,y\n\tstr \"[&x&][&y&]\"\n\tendm\n\tm a b , \n"), "5B6120625D5B5D00");
+	CHECK_STR(Bytes("m macro x,y\n\tdb 1\n\tendm\n\tm 1,2,\n\tm\n"), "01010000");
+	CHECK_STR(Bytes("m macro x\n\tdb x\n\tendm\n\tm 1,2\n"), "4:too many arguments");
+	CHECK_STR(Bytes("m macro x\n\tdb x\n\tendm\n\tm (1,2)\n"), "4:too many arguments");
+	CHECK_STR(Bytes("m macro x\n\tdb x\n\tendm\n\tm \"a\n"), "4:string unterminated");
+
+	// 名前。大文字と小文字を区別する。命令より先に探す 
+	CHECK_STR(Bytes("Mac macro\n\tdb 1\n\tendm\n\tmac\n"), "4:bad opecode");
+	CHECK_STR(Bytes("mac macro\n\tdb 1\n\tendm\n\t.mac\n"), "4:bad opecode");
+	CHECK_STR(Bytes("\tmac\nmac macro\n\tdb 1\n\tendm\n"), "1:bad opecode");
+	CHECK_STR(Bytes("\tnop\nnop macro\n\tdb 1\n\tendm\n\tnop\n"), "009A0100");
+	CHECK_STR(Bytes("m macro\n\tdb 1\n\tendm\nm:\tm\nk\tm\n\tdb k-m\n"), "01010100");
+
+	// .local、.exitm、入れ子 
+	CHECK_STR(Bytes("m macro n\n\tlocal a,b\na:\tds n\nb:\tdb b-a\n\tendm\n\tm 1\n\tm 2\n"), "0001000002000000");
+	CHECK_STR(Bytes("m macro n\n\tif n\n\tdb 1\n\texitm\n\telse\n\tdb 3\n\tendif\n\tdb 4\n\tendm\n\tm 0\n\tm 1\n\tdb 9\n"), "03040109");
+	CHECK_STR(Bytes("o macro n\ni macro m\n\tdb n,m\n\tendm\n\ti 7\n\tendm\n\to 3\n\ti 8\n"), "03070308");
+	CHECK_STR(Bytes("o macro x\ni macro x\n\tdb x\n\tendm\n\ti 9\n\tendm\n\to 3\n"), "09000000");
+	CHECK_STR(Bytes("m macro\n\tdb 1\nm macro\n\tdb 2\n\tendm\n\tendm\n\tm\n\tm\n"), "01020000");
+	std::string recur = "r macro n\n\tif n\n\tdb 1\n\tr n-1\n\tendif\n\tendm\n";
+	CHECK(Bytes(recur + "\tr 31\n").size() == 64);
+	CHECK_STR(Bytes(recur + "\tr 32\n"), "7:macro nesting over");
+	CHECK_STR(Bytes("r macro\n\tr\n\tr\n\tendm\n\tr\n"), "5:macro nesting over");
+
+	CHECK_STR(Bytes("m macro\n\tdb 1\n"), "1:missing endm");
+	CHECK_STR(Bytes("\tendm\n"), "1:misplaced endm directive");
+	CHECK_STR(Bytes("\tlocal a\n"), "1:misplaced local directive");
+	CHECK_STR(Bytes("\texitm\n"), "1:misplaced exitm directive");
+	CHECK_STR(Bytes("\tmacro\n\tendm\n"), "1:no symbol");
+	CHECK_STR(Bytes("m macro 1\n\tendm\n"), "1:illegal operand");
+	CHECK_STR(Bytes("m macro x\n\tnop\n\tdb x\n\tendm\n\tnop\n\tm zz\n"), "6:undefined symbol (zz)");
+}
+
+static void testRepeat(void)
+{
+	CHECK_STR(Bytes("n = 0\n\trept 4\n\tdb n\nn = n+1\n\tendm\n"), "00010203");
+	CHECK_STR(Bytes("\trept 2\n\tdb 1\n\t.rept 3\n\tdb 2\n\tendm\n\tendm\n"), "0102020201020202");
+	CHECK_STR(Bytes("\trept 0\n\tdb 1\n\tendm\n\tdb 9\n"), "09000000");
+	CHECK_STR(Bytes("\trept 2\n\tendm\n\tdb 9\n"), "09000000");
+	CHECK_STR(Bytes("\trept 3\n\tlocal a\na:\tdb a-c\n\tendm\nc equ 0\n"), Bytes("a:\tdb a-c\nb:\tdb b-c\nd:\tdb d-c\nc equ 0\n"));
+	CHECK_STR(Bytes("n = 0\n\trept 4\nn = n+1\n\tif n==2\n\texitm\n\tendif\n\tdb n\n\tendm\n"), "01030400");
+	CHECK_STR(Bytes("m macro c,v\n\trept c\n\tdb v\n\tendm\n\tendm\n\tm 3,7\n"), "07070700");
+	CHECK_STR(Bytes("\trept -1\n\tdb 1\n\tendm\n"), "1:illegal range value");
+	CHECK_STR(Bytes("\trept k\n\tdb 1\n\tendm\nk equ 1\n"), "1:expression not decide");
+	CHECK_STR(Bytes("\trept 1\n\tdb 1\n"), "1:missing endm");
+	CHECK_STR(Bytes("\trept 1000000\n\tnop\n\tendm\n"), "3:not enough memory");
+}
+
+static void testCondition(void)
+{
+	// 成り立つものだけを、並べた値で確かめる 
+	static const struct {
+		const char	*cond;
+		bool		result;
+	} Table[] = {
+		{ "if 1", true },			{ "if 0", false },			{ "if -1", true },			{ "if 1==1 && 2>1", true },
+		{ "if a", true },			{ "if q-p==1", true },		{ "iff 0", true },			{ ".iff 5", false },
+		{ "ifdef a", true },		{ "ifdef z", false },		{ "ifndef z", true },		{ "ifdef later", false },
+		{ "ifdef p", true },		{ "ifdef x", true },		{ "ifdef rg0", true },		{ "ifdef OPTION", true },
+		{ "ifidn a,a", true },		{ "ifidn a , a ; c", true },	{ "ifidn a,A", false },	{ "ifidn \"a\",a", false },
+		{ "ifidn \"a,b\",\"a,b\"", true },	{ "ifdif a,b", true },	{ "ifidn ,", true },	{ "ifidn a", false },
+		{ "ifb", true },			{ "ifb ; c", true },		{ "ifb \"\"", false },		{ "ifnb a", true },
+		{ "ifnb", false },			{ "ifcon 1+2", true },		{ "ifcon q-p", true },		{ "ifcon p", false },
+		{ "ifcon x", false },		{ "ifcon zz", false },		{ "IFCON a", true },
+	};
+	const std::string pre = "\textern x\na equ 1\np:\tdb 5\nq:\n";
+	for (size_t i = 0; i < sizeof(Table) / sizeof(Table[0]); i++) {
+		CHECK_STR(std::string(Table[i].cond) + "=" + Bytes(pre + "\t" + Table[i].cond + "\n\tdb 1\n\telse\n\tdb 2\n\tendif\nlater:\n"),
+			std::string(Table[i].cond) + "=" + (Table[i].result ? "05010000" : "05020000"));
+	}
+
+	CHECK_STR(Bytes("\tif 0\n\tdb 1\n\telseif 1\n\tdb 2\n\telseif 1\n\tdb 3\n\telse\n\tdb 4\n\tendif\n"), "02000000");
+	CHECK_STR(Bytes("\tif 0\n\tfoo\n\tstr \"a\n\tif zz\n\telse\n\tdb 1\n\tendif\n\telse\n\tdb 2\n\tendif\n"), "02000000");
+	CHECK_STR(Bytes("\tif 1\n\tdb 1\n\telseif zz\n\tdb 2\n\tendif x\n"), "01000000");
+	CHECK_STR(Bytes("a:\tif 1\n\tdb 1\nb:\tendif\n\tdb b-a\n"), "01010000");
+	CHECK_STR(Bytes("m macro\n\tif 1\n\tdb 1\n\tendm\n\tm\n\tendif\n"), "01000000");
+	CHECK_STR(Bytes("\tif k\n\tdb 1\n\telse\n\tfoo\n\tendif\nk equ 1\n"), "1:expression not decide");
+	CHECK_STR(Bytes("\tif\n\tendif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tif 1 2\n\tendif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tnop\n\tif 1\n\tnop\n"), "2:missing endif");
+	CHECK_STR(Bytes("\telse\n"), "1:misplaced else directive");
+	CHECK_STR(Bytes("\telseif 1\n"), "1:misplaced elseif directive");
+	CHECK_STR(Bytes("\tendif\n"), "1:misplaced endif directive");
+	CHECK_STR(Bytes("\tnlist\n\tdb 1\n\t.list\n\tlall\n\tsall\n"), "01000000");
+
+	// パス1でまだ定義のないシンボルは、パス2でも、まだないものとして扱う 
+	CHECK_STR(Bytes("\tifndef k\n\tdb 1\n\tendif\nk:\tdb k+0-k\n"), "01000000");
+}
+
+static void testInclude(void)
+{
+	HUFILE f;
+	CHECK_STR(Bytes("\tinclude one.inc ; c\n\t.include \"sub/two.inc\"\n\tdb 3\n"), "01020300");
+	CHECK_STR(Bytes("a:\tinclude mac.inc\n\tim 5\n\tdb a-a\n"), "05000000");
+	CHECK_STR(Bytes("\tif 1\n\tinclude endif.inc\n\tdb 1\n"), "07010000");
+	CHECK_STR(Bytes("m macro x\n\tinclude x.inc\n\tdb 2\n\tendm\n\tm one\n"), "01020000");
+	CHECK_STR(Bytes("m macro\n\tinclude exitm.inc\n\tdb 3\n\tendm\n\tm\n\tdb 4\n"), "01040000");
+	CHECK_STR(Bytes("\tinclude zz.inc\n"), "1:include file not found zz.inc");
+	CHECK_STR(Bytes("\tinclude \"one.inc\n"), "1:string unterminated");
+	CHECK_STR(Bytes("\tinclude\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tinclude chain2\n"), "0901010101010101" "0101010101010101");
+	CHECK_STR(Bytes("\tinclude chain1\n"), "1:nesting over");
+
+	CHECK_STR(Bytes("\tbinclude a.bin\n\tinclude a.bin,b\n"), "01001A0405" "01001A0405" "0000");
+	CHECK_STR(Bytes("\tbinload \"a.bin\"\n\tbinload 'a.bin',3\n\tbinload \"a.bin\",1,2\n"), "01001A0405" "0405" "001A" "000000");
+	CHECK_STR(Bytes("\tbinload \"a.bin\",1,5\n"), "1:file size too short");
+	CHECK_STR(Bytes("\tbinload \"a.bin\",6\n"), "1:file size too short");
+	CHECK_STR(Bytes("\tbinload a.bin\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tinclude a.bin,c\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tbinclude zz\n"), "1:include file not found zz");
+	CHECK_STR(Bytes("\tbss\n\tbinclude a.bin\n"), "2:data in bss segment");
+
+	// エラーの場所は、インクルードしたファイルの中になる 
+	Assembler a;
+	ASCONFIG c;
+	initConfig(&c);
+	std::string src = "\tnop\n\tinclude err.inc\n\tbar\n";
+	CHECK(!a.assemble(&src, &c, &f));			// readFile がない
+	CHECK(a.errors()->size() == 2);
+	c.readFile = ReadTestFile;
+	CHECK(!a.assemble(&src, &c, &f));
+	CHECK(a.errors()->size() == 2);
+	if (a.errors()->size() == 2) {
+		CHECK((a.errors()->at(0).file == "err.inc") && (a.errors()->at(0).line == 2));
+		CHECK((a.errors()->at(1).file == "") && (a.errors()->at(1).line == 3));
+	}
+	src = "\tdb OPTION\nOPTION equ 2\n";
+	c.defines.push_back("OPTION");
+	CHECK(!a.assemble(&src, &c, &f));
+	src = "\tdb OPTION\n";
+	CHECK(a.assemble(&src, &c, &f));
+	CHECK_STR(Hex(&f.segments[0].data), "01000000");
+
+	// -z の作り直しでも、マクロを最初から広げ直す 
+	c.longBranch = true;
+	src = "far macro x\n\tlocal a\n\tbz a\n\tds x\na:\n\tendm\n\tfar 2\n\tfar 300\n\tfar 2\n";
+	CHECK(a.assemble(&src, &c, &f));
+	CHECK(f.segments[0].size == (((2 + 2) + (6 + 300) + (2 + 2) + 3) & ~3u));
+}
+
 // 壊れた入力で、落ちないこと
 static void testBroken(void)
 {
@@ -527,6 +742,21 @@ static void testBroken(void)
 		for (int i = 0; i < 24; i++) {
 			seed = seed * 1103515245u + 12345u;
 			src.push_back(Chars[(seed >> 16) % (sizeof(Chars) - 1)]);
+		}
+		Bytes(src);
+	}
+
+	// 疑似命令の並び 
+	static const char *const Words[] = {
+		"\tif 1\n", "\tif 0\n", "\tifdef m\n", "\telse\n", "\telseif 1\n", "\tendif\n", "\tendm\n", "\trept 2\n", "\trept 0\n",
+		"m macro x\n", "m macro x,y\n", "\tm 1\n", "\tm\n", "\tm x,&x&\n", "\tlocal x\n", "\tlocal a,b\n", "\texitm\n", "x:\n", "&x&:\n",
+		"a:\tdb a\n", "\tdb \"&x&\"\n", "\tinclude mac.inc\n", "\tinclude exitm.inc\n", "\tinclude chain9\n", "\tim x\n", "\tend\n", "\tm \"\n",
+	};
+	for (int n = 0; n < 20000; n++) {
+		std::string src;
+		for (int i = 0; i < 16; i++) {
+			seed = seed * 1103515245u + 12345u;
+			src += Words[(seed >> 16) % (sizeof(Words) / sizeof(Words[0]))];
 		}
 		Bytes(src);
 	}
@@ -541,11 +771,16 @@ int main(void)
 	testMacro();
 	testLongBranch();
 	testLabel();
+	testScope();
 	testData();
 	testSegment();
 	testReloc();
 	testPublic();
 	testOption();
+	testMacroText();
+	testRepeat();
+	testCondition();
+	testInclude();
 	testBroken();
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail ? 1 : 0);
