@@ -13,7 +13,7 @@
 //   加減   := 乗除 { ("+" | "-") 乗除 }
 //   乗除   := 単項 { ("*" "/" "%" mod ">>" lsr "<<" lsl asr) 単項 }
 //   単項   := ("+" "-" "!" "~" high low highw hi loww lo hi1 sbyte rev) 単項 | 要素
-//   要素   := 数値 | 文字定数 | シンボル | "." | "*" | "(" 式 ")"
+//   要素   := 数値 | 文字定数 | シンボル | "." シンボル | "." | "*" | "(" 式 ")"
 //   演算子の名前は、大文字でも小文字でもよい。シンボルは区別する
 //
 // 【数値】 10進。16進（0x、$、後ろに h）。8進（0o、\、後ろに q）。2進（%、後ろに b）。区切りの _ が使える。
@@ -94,8 +94,15 @@ bool atEnd(ASCURSOR *cur);
 // 次の文字が c なら読んで true。先に空白を読み飛ばす
 bool acceptChar(ASCURSOR *cur, char c);
 
+// 名前の1文字目、2文字目以降に使えるか
+bool isNameTop(char c);
+bool isNameChar(char c);
+
 // 名前を読む（英字、_、?、@ で始まる）。なければ false で、位置は変わらない
 bool readName(ASCURSOR *cur, std::string *name);
+
+// シンボルの名前を読む。名前の前に、. が付いていてもよい（.name。assembler.h の「. で始まる名前」）
+bool readSymbol(ASCURSOR *cur, std::string *name);
 
 // 引用符で囲んだ文字列を読む（Shift-JIS にする）。raw が true なら、\ をそのまま残す
 bool readString(ASCURSOR *cur, bool raw, std::string *out, std::string *err);

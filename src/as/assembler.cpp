@@ -1,8 +1,8 @@
 //--------------------------------------------------------------------------------------------------
 // File		: assembler.cpp
 // Desc		: アセンブラの本体
-//			: パス1で、ラベルの位置とシンボルの値を決める。パス2で、バイト列とリロケーションを作る。
-//			: 命令の処理は assembler_inst.cpp
+//			: パス1で、ソースを読んで、ラベルの位置とシンボルの値を決める。パス2で、バイト列とリロケーションを作る。
+//			: 命令の処理は assembler_inst.cpp、マクロと条件アセンブルとインクルードは assembler_pre.cpp
 //--------------------------------------------------------------------------------------------------
 #include "assembler.h"
 #include <algorithm>
@@ -12,7 +12,7 @@ using namespace c62dev::hufile;
 
 #define	AS_SEGMENT_ALIGN	(4)			// セグメントの大きさの単位
 #define	AS_ALIGN_MAX		(4096)
-#define	AS_CTRL_Z			'\x1A'
+#define	AS_LINE_MAX			(1000000)	// マクロなどを広げたあとの行数の上限。終わらない展開を止めるため
 
 // DirSymbols の arg 
 #define	ASDECL_GLOBL		(0)			// 定義があれば公開、なければ外部
@@ -21,6 +21,23 @@ using namespace c62dev::hufile;
 
 namespace c62dev {
 namespace as {
+
+//--------------------------------------------------------------------------------------------------
+// initConfig
+// Desc		: 設定を、何も指定しないときの値にする
+// Param	: 設定
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void initConfig(ASCONFIG *config)
+{
+	config->undefExtern = false;
+	config->longBranch = false;
+	config->noEscape = false;
+	config->stamp = 0;
+	config->defines.clear();
+	config->readFile = nullptr;
+	config->user = nullptr;
+}
 
 const Assembler::DIRECTIVE Assembler::Directives[] = {
 	{ "seg",		&Assembler::DirSeg,			0 },
@@ -62,37 +79,38 @@ const Assembler::DIRECTIVE Assembler::Directives[] = {
 	{ "bgnb",		&Assembler::DirIgnore,		0 },
 	{ "endb",		&Assembler::DirIgnore,		0 },
 	{ "dbdef",		&Assembler::DirIgnore,		0 },
+	{ "include",	&Assembler::DirInclude,		0 },
+	{ "binclude",	&Assembler::DirInclude,		1 },
+	{ "binload",	&Assembler::DirBinload,		0 },
+	{ "macro",		&Assembler::DirMacro,		0 },
+	{ "endm",		&Assembler::DirEndm,		0 },
+	{ "local",		&Assembler::DirLocal,		0 },
+	{ "exitm",		&Assembler::DirExitm,		0 },
+	{ "rept",		&Assembler::DirRept,		0 },
+	{ "if",			&Assembler::DirIf,			ASIF_TRUE },
+	{ "iff",		&Assembler::DirIf,			ASIF_FALSE },
+	{ "ifdef",		&Assembler::DirIf,			ASIF_DEFINED },
+	{ "ifndef",		&Assembler::DirIf,			ASIF_NOT_DEFINED },
+	{ "ifdif",		&Assembler::DirIf,			ASIF_DIFFERENT },
+	{ "ifidn",		&Assembler::DirIf,			ASIF_IDENTICAL },
+	{ "ifb",		&Assembler::DirIf,			ASIF_BLANK },
+	{ "ifnb",		&Assembler::DirIf,			ASIF_NOT_BLANK },
+	{ "ifcon",		&Assembler::DirIf,			ASIF_CONSTANT },
+	{ "elseif",		&Assembler::DirElseif,		0 },
+	{ "else",		&Assembler::DirElse,		0 },
+	{ "endif",		&Assembler::DirEndif,		0 },
+	// リストを出力しないので、意味を持たないもの 
+	{ "list",		&Assembler::DirIgnore,		0 },
+	{ "nlist",		&Assembler::DirIgnore,		0 },
+	{ "lall",		&Assembler::DirIgnore,		0 },
+	{ "sall",		&Assembler::DirIgnore,		0 },
 	// FXAS.TXT にあるが、まだ対応していないもの 
 	{ "comm",		&Assembler::DirUnsupported,	0 },
 	{ "defs",		&Assembler::DirUnsupported,	0 },
 	{ "struct",		&Assembler::DirUnsupported,	0 },
 	{ "ends",		&Assembler::DirUnsupported,	0 },
-	{ "macro",		&Assembler::DirUnsupported,	0 },
-	{ "endm",		&Assembler::DirUnsupported,	0 },
-	{ "local",		&Assembler::DirUnsupported,	0 },
 	{ "push",		&Assembler::DirUnsupported,	0 },
 	{ "pop",		&Assembler::DirUnsupported,	0 },
-	{ "exitm",		&Assembler::DirUnsupported,	0 },
-	{ "rept",		&Assembler::DirUnsupported,	0 },
-	{ "include",	&Assembler::DirUnsupported,	0 },
-	{ "binclude",	&Assembler::DirUnsupported,	0 },
-	{ "binload",	&Assembler::DirUnsupported,	0 },
-	{ "if",			&Assembler::DirUnsupported,	0 },
-	{ "iff",		&Assembler::DirUnsupported,	0 },
-	{ "ifdef",		&Assembler::DirUnsupported,	0 },
-	{ "ifndef",		&Assembler::DirUnsupported,	0 },
-	{ "ifdif",		&Assembler::DirUnsupported,	0 },
-	{ "ifidn",		&Assembler::DirUnsupported,	0 },
-	{ "ifb",		&Assembler::DirUnsupported,	0 },
-	{ "ifnb",		&Assembler::DirUnsupported,	0 },
-	{ "ifcon",		&Assembler::DirUnsupported,	0 },
-	{ "else",		&Assembler::DirUnsupported,	0 },
-	{ "elseif",		&Assembler::DirUnsupported,	0 },
-	{ "endif",		&Assembler::DirUnsupported,	0 },
-	{ "list",		&Assembler::DirUnsupported,	0 },
-	{ "nlist",		&Assembler::DirUnsupported,	0 },
-	{ "lall",		&Assembler::DirUnsupported,	0 },
-	{ "sall",		&Assembler::DirUnsupported,	0 },
 	{ nullptr,		nullptr,					0 }
 };
 
@@ -114,7 +132,7 @@ Assembler::Assembler()
 {
 	mSeg = 0;
 	mPass = 0;
-	mLine = 0;
+	mConfig = nullptr;
 	mStatement = 0;
 	mForward = false;
 	mUndecided = false;
@@ -148,38 +166,23 @@ bool Assembler::assemble(const std::string *source, const ASCONFIG *config, HUFI
 	mLongBranch = config->longBranch;
 	mNoEscape = config->noEscape;
 
-	// 行に分ける。CR と、Ctrl-Z から後ろは捨てる 
-	std::vector<std::string> lines(1);
-	for (size_t i = 0; (i < source->size()) && ((*source)[i] != AS_CTRL_Z); i++) {
-		char c = (*source)[i];
-		if (c == '\n') {
-			lines.push_back(std::string());
-		}
-		else if (c != '\r') {
-			lines.back().push_back(c);
-		}
-	}
-
-	// UTF-8 の BOM は読み飛ばす 
-	if (lines[0].compare(0, 3, "\xEF\xBB\xBF") == 0) {
-		lines[0].erase(0, 3);
-	}
-
 	// -z のときは、届かない条件分岐を広げて、最初からやり直す。広げると、ほかの分岐が届かなくなることがある 
-	mWideBranches.assign(lines.size(), false);
+	mWideBranches.clear();
+	mBinaries.clear();
 	do {
 		mSymbols.clear();
 		mErrors.clear();
 		mAllPublic = false;
 		mGrown = false;
-		RunPass(&lines, 1);
-		RunPass(&lines, 2);
+		DefineOptions(config);
+		ReadPass(source, config);
+		RunPass();
 	} while (mGrown);
 	if (mErrors.empty()) {
 		CheckOverlap();
 	}
 	std::stable_sort(mErrors.begin(), mErrors.end(), [](const ASERROR &a, const ASERROR &b) {
-		return (a.line < b.line);
+		return (a.statement < b.statement);
 	});
 	if (!mErrors.empty()) {
 		return (false);
@@ -214,54 +217,134 @@ void Assembler::ResetSegments()
 	mSeg = 0;
 }
 //--------------------------------------------------------------------------------------------------
-// RunPass
-// Desc		: 全部の行を1回処理する
-// Param	: 行
-//			: パスの番号
+// DefineOptions
+// Desc		: -d のシンボルを定義する。値は 1
+// Param	: 設定
+// Return	: なし
 //--------------------------------------------------------------------------------------------------
-void Assembler::RunPass(const std::vector<std::string> *lines, u32 pass)
+void Assembler::DefineOptions(const ASCONFIG *config)
+{
+	for (size_t i = 0; i < config->defines.size(); i++) {
+		ASSYMBOL *s = mSymbols.get(&config->defines[i]);
+		s->kind = ASSYM_EQU;
+		s->type = ASTYPE_ABS;
+		s->value = 1;
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// BeginPass
+// Desc		: パスを始める
+// Param	: パスの番号
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Assembler::BeginPass(u32 pass)
 {
 	mPass = pass;
 	mEnd = false;
 	mFiles.clear();
+	mScope.clear();
 	mSymbols.beginPass();
 	ResetSegments();
-	if (pass == 1) {
-		SHAPE wide = { ASSHAPE_WIDE, 0 };
-		mShapes.assign(lines->size() * 2, wide);
-	}
-	for (size_t i = 0; (i < lines->size()) && !mEnd; i++) {
-		mLine = (u32)(i + 1);
-		mStatement = i;
-		mUndecided = false;
-		mFixed = false;
-		mError.clear();
-		if (ProcessLine(&(*lines)[i])) {
+}
+//--------------------------------------------------------------------------------------------------
+// ReadPass
+// Desc		: パス1。ソースを読んで、マクロなどを広げながら処理する。広げた行は、パス2のために取っておく
+// Param	: ソース
+//			: 設定
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Assembler::ReadPass(const std::string *source, const ASCONFIG *config)
+{
+	static const SHAPE Wide = { ASSHAPE_WIDE, 0 };
+	BeginPass(1);
+	mConfig = config;
+	mLines.clear();
+	mShapes.clear();
+	mMacros.clear();
+	mConditions.clear();
+	mSource.begin(source, config->noEscape);
+
+	ASLINE line;
+	while (!mEnd && mSource.next(&line)) {
+		bool skip = !mConditions.empty() && !mConditions.back().now;
+		if (skip && !IsCondition(&line.text)) {
 			continue;
 		}
-		// パス1では、後ろにあるシンボルのせいで決まらないことがある。パス2でも出るので、ここでは記録しない 
-		if ((pass == 2) || mFixed) {
-			AddError(&(*lines)[i]);
+		mStatement = mLines.size();
+		mLines.push_back(line);
+		mShapes.resize(mLines.size() * 2, Wide);
+		if (mWideBranches.size() < mLines.size()) {
+			mWideBranches.push_back(false);
+		}
+		if (mLines.size() > AS_LINE_MAX) {
+			Abort("not enough memory");
+			AddError();
+			break;
+		}
+
+		// 後ろにあるシンボルのせいで決まらないことがある。パス2でも出るので、ここでは記録しない 
+		if (!DoLine(skip) && mFixed) {
+			AddError();
+		}
+	}
+	for (size_t i = 0; i < mConditions.size(); i++) {
+		mStatement = mConditions[i].statement;
+		Fail("missing endif");
+		AddError();
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// RunPass
+// Desc		: パス2。パス1で広げた行を、もう一度処理する
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Assembler::RunPass()
+{
+	BeginPass(2);
+	for (size_t i = 0; (i < mLines.size()) && !mEnd; i++) {
+		mStatement = i;
+		if (!DoLine(false)) {
+			AddError();
 		}
 	}
 }
 //--------------------------------------------------------------------------------------------------
+// DoLine
+// Desc		: 今の行（mStatement）を処理する
+// Param	: 条件アセンブルで飛ばしている途中の、条件の行なら true
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::DoLine(bool skip)
+{
+	mUndecided = false;
+	mFixed = false;
+	mError.clear();
+	const std::string *text = &mLines[mStatement].text;
+	if (skip) {
+		return (SkippedCondition(text));
+	}
+	return ((mLines[mStatement].kind == ASLINE_DONE) || ProcessLine(text));
+}
+//--------------------------------------------------------------------------------------------------
 // AddError
 // Desc		: 今の行のエラーを記録する（1行に1つ）
-// Param	: 行
-// Return	: なし 
+// Param	: なし
+// Return	: なし
 //--------------------------------------------------------------------------------------------------
-void Assembler::AddError(const std::string *line)
+void Assembler::AddError()
 {
-	for (size_t i = 0; i < mErrors.size(); i++) {
-		if (mErrors[i].line == mLine) {
-			return;
-		}
+	ASLINE *line = &mLines[mStatement];
+	if (line->failed) {
+		return;
 	}
+	line->failed = true;
 	ASERROR e;
-	e.line = mLine;
+	e.statement = mStatement;
+	e.file = *mSource.fileName(line->file);
+	e.line = line->line;
 	e.message = mError;
-	e.source = *line;
+	e.source = line->text;
 	mErrors.push_back(e);
 }
 //--------------------------------------------------------------------------------------------------
@@ -274,6 +357,46 @@ bool Assembler::Fail(const char *msg)
 {
 	mError = msg;
 	return (false);
+}
+//--------------------------------------------------------------------------------------------------
+// Abort
+// Desc		: エラーの理由を入れて、パス1をそこで終わりにする（終わらない展開を止めるため）
+// Param	: 理由
+// Return	: false
+//--------------------------------------------------------------------------------------------------
+bool Assembler::Abort(const char *msg)
+{
+	mEnd = true;
+	mConditions.clear();
+	return (Fail(msg));
+}
+//--------------------------------------------------------------------------------------------------
+// InitCursor
+// Desc		: 行を読む準備をする
+// Param	: 位置
+//			: 行
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Assembler::InitCursor(ASCURSOR *cur, const std::string *line)
+{
+	cur->text = line;
+	cur->pos = 0;
+	cur->noEscape = mNoEscape;
+	cur->seg = (u8)(mSeg + 1);
+	cur->offset = Current()->size;
+	cur->lookup = LookupThunk;
+	cur->user = this;
+}
+//--------------------------------------------------------------------------------------------------
+// IsNameEnd
+// Desc		: 命令の名前が、ここで終わっているか（空白、コメント、行の終わり）
+// Param	: 位置
+// Return	: そうなら true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::IsNameEnd(const ASCURSOR *cur)
+{
+	char c = (cur->pos < cur->text->size()) ? (*cur->text)[cur->pos] : 0;
+	return ((c == 0) || (c == ' ') || (c == '\t') || (c == ';'));
 }
 //--------------------------------------------------------------------------------------------------
 // ProcessLine
@@ -291,57 +414,44 @@ bool Assembler::ProcessLine(const std::string *line)
 		return (Fail("source is not UTF-8"));
 	}
 	ASCURSOR cur;
-	cur.text = line;
-	cur.pos = 0;
-	cur.noEscape = mNoEscape;
-	cur.lookup = LookupThunk;
-	cur.user = this;
+	InitCursor(&cur, line);
 
-	// ラベル。2桁目以降なら、: が付いているものだけ 
-	bool top = (((*line)[0] != ' ') && ((*line)[0] != '\t'));
 	std::string label;
-	bool hasLabel = false;
-	size_t start = cur.pos;
-	if (readName(&cur, &label)) {
-		bool colon = acceptChar(&cur, ':');
-		bool global = colon && (cur.pos < line->size()) && ((*line)[cur.pos] == ':');
-		if (global) {
-			cur.pos++;
-		}
-		hasLabel = colon || top;
-		if (!hasLabel) {
-			cur.pos = start;
-		}
-
+	bool global;
+	if (readLabel(&cur, &label, &global)) {
 		// シンボルの定義（名前 .equ 式）なら、ラベルではない 
-		if (hasLabel) {
-			size_t next = cur.pos;
-			AsSymbolKind kind = ASSYM_NONE;
-			if (acceptChar(&cur, '=')) {
-				kind = ASSYM_SET;
-			}
-			else {
-				std::string word;
-				acceptChar(&cur, '.');
-				if (readName(&cur, &word)) {
-					word = toLower(word);
-					kind = (word == "equ") ? ASSYM_EQU : ((word == "set") ? ASSYM_SET : ASSYM_NONE);
+		size_t next = cur.pos;
+		AsSymbolKind kind = ASSYM_NONE;
+		if (acceptChar(&cur, '=')) {
+			kind = ASSYM_SET;
+		}
+		else {
+			std::string word;
+			acceptChar(&cur, '.');
+			if (readName(&cur, &word)) {
+				word = toLower(word);
+				if (word == "macro") {
+					return (DefineMacro(&cur, &label));
 				}
+				kind = (word == "equ") ? ASSYM_EQU : ((word == "set") ? ASSYM_SET : ASSYM_NONE);
 			}
-			if (kind != ASSYM_NONE) {
-				mFixed = true;
-				return (!global ? DefineSymbol(&cur, &label, kind) : Fail("illegal operand"));
-			}
-			cur.pos = next;
-			if (!DefineLabel(&label, global)) {
-				mFixed = true;
-				return (false);
-			}
+		}
+		if (kind != ASSYM_NONE) {
+			mFixed = true;
+			return (!global ? DefineSymbol(&cur, &label, kind) : Fail("illegal operand"));
+		}
+		cur.pos = next;
+		if (!DefineLabel(&label, global)) {
+			mFixed = true;
+			return (false);
+		}
+		if ((label[0] != '.') && (label[0] != '@')) {
+			mScope = label;
 		}
 	}
 	cur.seg = (u8)(mSeg + 1);
 	cur.offset = Current()->size;
-	if (atEnd(&cur)) {
+	if (atEnd(&cur) || (mLines[mStatement].kind == ASLINE_LABEL)) {
 		return (true);
 	}
 
@@ -351,6 +461,9 @@ bool Assembler::ProcessLine(const std::string *line)
 	size_t before = cur.pos;
 	if (!readName(&cur, &name) || (dot && (cur.pos != before + name.size()))) {
 		return (Fail("bad opecode"));
+	}
+	if ((mPass == 1) && !dot && (mMacros.find(name) != mMacros.end()) && IsNameEnd(&cur)) {
+		return (CallMacro(&cur, &name));
 	}
 	name = toLower(name);
 	if ((cur.pos < line->size()) && ((*line)[cur.pos] == '.')) {
@@ -362,8 +475,7 @@ bool Assembler::ProcessLine(const std::string *line)
 		}
 		name += "." + toLower(ext);
 	}
-	char next = (cur.pos < line->size()) ? (*line)[cur.pos] : 0;
-	if ((next != 0) && (next != ' ') && (next != '\t') && (next != ';') && (next != '[')) {		// [ は .zextern[gp]
+	if (!IsNameEnd(&cur) && ((*line)[cur.pos] != '[')) {		// [ は .zextern[gp]
 		return (Fail("bad opecode"));
 	}
 	ASOPCODE op;
@@ -374,6 +486,21 @@ bool Assembler::ProcessLine(const std::string *line)
 		return (false);
 	}
 	return (atEnd(&cur) ? true : Fail("illegal operand"));
+}
+//--------------------------------------------------------------------------------------------------
+// isDirective
+// Desc		: 疑似命令の名前か
+// Param	: 名前（小文字、先頭の . は取ったもの）
+// Return	: そうなら true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::isDirective(const std::string *name)
+{
+	for (const DIRECTIVE *d = Directives; d->name != nullptr; d++) {
+		if (*name == d->name) {
+			return (true);
+		}
+	}
+	return (false);
 }
 //--------------------------------------------------------------------------------------------------
 // ProcessStatement
@@ -395,6 +522,20 @@ bool Assembler::ProcessStatement(ASCURSOR *cur, const std::string *name)
 //--------------------------------------------------------------------------------------------------
 // ラベルとシンボル 
 //--------------------------------------------------------------------------------------------------
+// FindSymbol
+// Desc		: シンボルを探す。なければ作る。. で始まる名前は、直前のラベルの名前を前に付ける
+// Param	: 名前（書いてあるとおり）
+// Return	: シンボル
+//--------------------------------------------------------------------------------------------------
+ASSYMBOL *Assembler::FindSymbol(const std::string *name)
+{
+	if ((*name)[0] != '.') {
+		return (mSymbols.get(name));
+	}
+	std::string full = mScope + *name;
+	return (mSymbols.get(&full));
+}
+//--------------------------------------------------------------------------------------------------
 // DefineLabel
 // Desc		: 今の位置にラベルを置く
 // Param	: 名前
@@ -408,7 +549,7 @@ bool Assembler::DefineLabel(const std::string *name, bool isPublic)
 		return (Fail("multi definition"));
 	}
 	Current()->used = true;
-	ASSYMBOL *s = mSymbols.get(name);
+	ASSYMBOL *s = FindSymbol(name);
 	if (mPass == 1) {
 		if (s->kind != ASSYM_NONE) {
 			return (Fail("multi definition"));
@@ -453,7 +594,7 @@ bool Assembler::DefineSymbol(ASCURSOR *cur, const std::string *name, AsSymbolKin
 	if (v.isString && (v.text.size() > 4)) {
 		return (Fail("string constant too long"));
 	}
-	ASSYMBOL *s = mSymbols.get(name);
+	ASSYMBOL *s = FindSymbol(name);
 	if ((mPass == 1) && (s->kind != ASSYM_NONE)) {
 		if ((kind == ASSYM_EQU) || (s->kind != ASSYM_SET)) {
 			return (Fail((kind == ASSYM_EQU) ? "multi definition" : "symbol type not match"));
@@ -485,7 +626,7 @@ bool Assembler::Lookup(const std::string *name, ASTERM *term, std::string *err)
 		*err = "illegal operand";
 		return (false);
 	}
-	ASSYMBOL *s = mSymbols.get(name);
+	ASSYMBOL *s = FindSymbol(name);
 
 	// .set の値は、書いた順に変わる。定義より前では使えない 
 	if ((s->kind == ASSYM_SET) && !s->ready) {
@@ -499,7 +640,7 @@ bool Assembler::Lookup(const std::string *name, ASTERM *term, std::string *err)
 		return (true);
 	}
 	if ((mPass == 2) && !s->isExtern && !mUndefExtern) {
-		*err = "undefined symbol (" + *name + ")";
+		*err = "undefined symbol (" + s->name + ")";
 		return (false);
 	}
 	mUndecided = true;
@@ -781,7 +922,7 @@ bool Assembler::DirSymbols(ASCURSOR *cur, u32 arg)
 	mFixed = true;
 	do {
 		std::string name;
-		if (!readName(cur, &name)) {
+		if (!readSymbol(cur, &name)) {
 			return (Fail("illegal operand"));
 		}
 		std::string lower = toLower(name);
@@ -789,7 +930,7 @@ bool Assembler::DirSymbols(ASCURSOR *cur, u32 arg)
 			mError = "illegal public symbol (" + name + ")";
 			return (false);
 		}
-		ASSYMBOL *s = mSymbols.get(&name);
+		ASSYMBOL *s = FindSymbol(&name);
 		if (arg != ASDECL_EXTERN) {
 			s->isPublic = true;
 		}
@@ -822,8 +963,8 @@ bool Assembler::DirZextern(ASCURSOR *cur, u32 arg)
 	cur->pos = start;
 	do {
 		std::string name;
-		readName(cur, &name);
-		mSymbols.get(&name)->baseReg = (int)reg;
+		readSymbol(cur, &name);
+		FindSymbol(&name)->baseReg = (int)reg;
 	} while (acceptChar(cur, ','));
 	return (true);
 }
@@ -1035,9 +1176,8 @@ bool Assembler::CheckOverlap()
 				continue;
 			}
 			if (((u64)a->origin < ((u64)b->origin + AlignSize(b->size))) && ((u64)b->origin < ((u64)a->origin + AlignSize(a->size)))) {
-				std::string none;
 				mError = "segment overlap (" + a->name + ", " + b->name + ")";
-				AddError(&none);
+				AddError();
 				return (false);
 			}
 		}
