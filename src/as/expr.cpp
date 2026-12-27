@@ -70,6 +70,7 @@ static const ASOPNAME OpTable[] = {
 	{ "rev",	-1,	HUOP_REV },
 };
 static const int LevelCount = 7;
+#define	EXPR_LEVEL_COMPARE	(2)			// 比較の段
 
 //--------------------------------------------------------------------------------------------------
 // SetError
@@ -351,6 +352,8 @@ static void InitValue(ASVALUE *v)
 	v->isFloat = false;
 	v->isString = false;
 	v->text.clear();
+	v->baseReg = -1;
+	v->isAddress = false;
 	v->terms.clear();
 }
 //--------------------------------------------------------------------------------------------------
@@ -367,6 +370,8 @@ static void PushTerm(ASVALUE *v)
 	t.type = v->type;
 	t.seg = v->seg;
 	t.value = v->value;
+	t.baseReg = -1;
+	t.isAddress = false;
 	v->terms.push_back(t);
 }
 //--------------------------------------------------------------------------------------------------
@@ -385,6 +390,8 @@ static void PushOp(ASVALUE *v, HuOperator op, bool isUnary)
 	t.type = ASTYPE_ABS;
 	t.seg = 0;
 	t.value = 0;
+	t.baseReg = -1;
+	t.isAddress = false;
 	v->terms.push_back(t);
 }
 //--------------------------------------------------------------------------------------------------
@@ -432,6 +439,10 @@ static bool ApplyUnary(HuOperator op, ASVALUE *v, std::string *err)
 static bool ApplyBinary(HuOperator op, ASVALUE *a, const ASVALUE *b, std::string *err)
 {
 	a->isString = false;
+	if (b->baseReg >= 0) {
+		a->baseReg = b->baseReg;
+		a->isAddress = b->isAddress;
+	}
 	a->terms.insert(a->terms.end(), b->terms.begin(), b->terms.end());
 	PushOp(a, op, false);
 	if (a->isFloat || b->isFloat) {
@@ -636,7 +647,7 @@ static bool ReadPrimary(ASCURSOR *cur, int depth, ASVALUE *v, std::string *err)
 	}
 	if (((c == '.') && !isNameTop(Peek(cur, 1))) || (c == '*')) {
 		cur->pos++;
-		v->type = ASTYPE_REL;
+		v->type = (cur->seg != 0) ? ASTYPE_REL : ASTYPE_ABS;
 		v->seg = cur->seg;
 		v->value = cur->offset;
 		PushTerm(v);
@@ -653,12 +664,16 @@ static bool ReadPrimary(ASCURSOR *cur, int depth, ASVALUE *v, std::string *err)
 	t.type = ASTYPE_ABS;
 	t.seg = 0;
 	t.value = 0;
+	t.baseReg = -1;
+	t.isAddress = false;
 	if (!cur->lookup(&name, &t, err, cur->user)) {
 		return (false);
 	}
 	v->type = t.type;
 	v->seg = t.seg;
 	v->value = t.value;
+	v->baseReg = t.baseReg;
+	v->isAddress = t.isAddress;
 	v->terms.push_back(t);
 	return (true);
 }
@@ -771,6 +786,36 @@ static bool ReadLevel(ASCURSOR *cur, int level, int depth, ASVALUE *v, std::stri
 bool readExpr(ASCURSOR *cur, ASVALUE *value, std::string *err)
 {
 	return (ReadLevel(cur, 0, 0, value, err));
+}
+//--------------------------------------------------------------------------------------------------
+// readSide
+// Desc		: 式のうち、比較と && || より先に結び付く部分だけを読む
+// Param	: 位置
+//			: 結果の格納先
+//			: エラーの理由
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool readSide(ASCURSOR *cur, ASVALUE *value, std::string *err)
+{
+	return (ReadLevel(cur, EXPR_LEVEL_COMPARE + 1, 0, value, err));
+}
+//--------------------------------------------------------------------------------------------------
+// readCompare
+// Desc		: 比較の演算子を読む
+// Param	: 位置
+//			: 演算子の格納先
+// Return	: あれば true
+//--------------------------------------------------------------------------------------------------
+bool readCompare(ASCURSOR *cur, HuOperator *op)
+{
+	size_t size;
+	const ASOPNAME *o = FindOp(cur, EXPR_LEVEL_COMPARE, &size);
+	if (o == nullptr) {
+		return (false);
+	}
+	cur->pos += size;
+	*op = o->op;
+	return (true);
 }
 //--------------------------------------------------------------------------------------------------
 // foldTerms

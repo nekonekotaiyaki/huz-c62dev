@@ -325,6 +325,7 @@ bool SourceReader::next(ASLINE *line)
 	FRAME *f = &mFrames.back();
 	line->kind = ASLINE_NORMAL;
 	line->failed = false;
+	line->expanded = (mMacroDepth > 0);
 	MakeLine(f, &(*f->lines)[f->pos], &line->text);
 	f->pos++;
 

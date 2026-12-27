@@ -78,7 +78,7 @@ bool Assembler::SkippedCondition(const std::string *line)
 		mConditions.push_back(c);
 		return (true);
 	}
-	if (!ProcessStatement(&cur, &name)) {
+	if (!ReplaceTexts(&cur) || !ProcessStatement(&cur, &name)) {
 		return (false);
 	}
 	return (atEnd(&cur) ? true : Fail("illegal operand"));
@@ -255,11 +255,13 @@ bool Assembler::CollectBody(ASTEXT *body)
 			}
 			else if (name == "endm") {
 				if (depth == 0) {
+					AddList(&line);
 					return (true);
 				}
 				depth--;
 			}
 		}
+		AddList(&line);
 		lines->push_back(line.text);
 	}
 	return (Fail("missing endm"));

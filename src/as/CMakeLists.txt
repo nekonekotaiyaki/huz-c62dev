@@ -15,6 +15,8 @@ add_library(c62dev_as STATIC
 	assembler.cpp
 	assembler_inst.cpp
 	assembler_pre.cpp
+	assembler_flow.cpp
+	assembler_frame.cpp
 	asrun.h
 	asrun.cpp
 	version.h

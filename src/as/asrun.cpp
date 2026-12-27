@@ -18,6 +18,7 @@ struct ASCOMMAND {
 	std::string	output;		// 空なら、指定なし
 	bool		fromStdin;
 	bool		help;
+	std::string	listing;	// リストの名前。空なら、ソースの名前から作る
 	std::vector<std::string>	paths;		// -i
 	ASCONFIG	config;
 };
@@ -81,19 +82,81 @@ static bool IsSymbol(const std::string *name)
 	return (readName(&cur, &word) && (word == *name));
 }
 //--------------------------------------------------------------------------------------------------
-// DefaultOutput
-// Desc		: -o がないときの出力名（ソースの拡張子を .o にする）
+// ChangeExtension
+// Desc		: ソースの名前から、出力の名前を作る（拡張子を変える）
 // Param	: ソースの名前
+//			: 拡張子（. も付ける）
 // Return	: 出力の名前
 //--------------------------------------------------------------------------------------------------
-static std::string DefaultOutput(const std::string &input)
+static std::string ChangeExtension(const std::string &input, const char *extension)
 {
 	size_t slash = input.find_last_of("/\\");
 	size_t dot = input.find_last_of('.');
 	if ((dot == std::string::npos) || ((slash != std::string::npos) && (dot < slash))) {
-		return (input + ".o");
+		return (input + extension);
 	}
-	return (input.substr(0, dot) + ".o");
+	return (input.substr(0, dot) + extension);
+}
+//--------------------------------------------------------------------------------------------------
+// WriteFile
+// Desc		: ファイルに書く
+// Param	: 名前
+//			: 中身
+//			: 大きさ
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool WriteFile(const std::string *path, const void *data, size_t size)
+{
+	FILE *fp = fopen(path->c_str(), "wb");
+	if (fp == nullptr) {
+		return (false);
+	}
+	bool ok = (fwrite(data, 1, size, fp) == size);
+	return ((fclose(fp) == 0) && ok);
+}
+//--------------------------------------------------------------------------------------------------
+// ErrorText
+// Desc		: エラーを1行の文字にする
+// Param	: エラー
+//			: ソースの名前
+// Return	: 文字（改行も入る）
+//--------------------------------------------------------------------------------------------------
+static std::string ErrorText(const ASERROR *e, const std::string *name)
+{
+	return ("\"" + (e->file.empty() ? *name : e->file) + "\", line " + std::to_string(e->line) + ": " + e->message + " error\n");
+}
+//--------------------------------------------------------------------------------------------------
+// MakeListing
+// Desc		: リストファイルの中身を作る（形は、asrun.h の冒頭）
+// Param	: アセンブルした結果
+//			: ソースの名前
+// Return	: 中身（UTF-8）
+//--------------------------------------------------------------------------------------------------
+static std::string MakeListing(const Assembler *assembler, const std::string *name)
+{
+	const std::vector<ASLISTLINE> *lines = assembler->listing();
+	const std::vector<ASERROR> *errors = assembler->errors();
+	std::string out;
+	size_t next = 0;		// 次に書くエラー（行の順に並んでいる） 
+	for (size_t i = 0; i < lines->size(); i++) {
+		const ASLISTLINE *l = &(*lines)[i];
+		if ((i == 0) || (l->file != (*lines)[i - 1].file)) {
+			out += "#" + (l->file.empty() ? *name : l->file) + "\n";
+		}
+		char head[48];
+		snprintf(head, sizeof(head), "%5u: %1X:%04X  %c\t", (unsigned)l->line, (unsigned)l->seg, (unsigned)l->offset, l->expanded ? '+' : ' ');
+		out += head + l->source + "\n";
+
+		// エラーは、その行のすぐ下。リストに出していない行のエラーは、次に出す行の下 
+		size_t limit = ((i + 1) < lines->size()) ? (*lines)[i + 1].statement : (size_t)-1;
+		for (; (next < errors->size()) && ((*errors)[next].statement < limit); next++) {
+			out += ErrorText(&(*errors)[next], name);
+		}
+	}
+	for (; next < errors->size(); next++) {
+		out += ErrorText(&(*errors)[next], name);
+	}
+	return (out);
 }
 //--------------------------------------------------------------------------------------------------
 // ParseArgs
@@ -146,7 +209,14 @@ static bool ParseArgs(const std::vector<std::string> *args, ASCOMMAND *cmd, std:
 			}
 			continue;
 		}
-		if (*a == "-u") {
+		if (kind == 'p') {
+			cmd->config.list = true;
+			cmd->listing = a->substr(2);
+		}
+		else if (*a == "-x") {
+			cmd->config.locals = true;
+		}
+		else if (*a == "-u") {
 			cmd->config.undefExtern = true;
 		}
 		else if (*a == "-z") {
@@ -194,12 +264,12 @@ void printUsage(FILE *out, const char *prog)
 	fprintf(out, "\t-i path\t\tset include path\n");
 	fprintf(out, "\t-z\t\toptimize jump\n");
 	fprintf(out, "\t-d symbol\tdefine symbol\n");
-	fprintf(out, "\t-x\t\tlocal symbol output (not supported)\n");
+	fprintf(out, "\t-x\t\tlocal symbol output\n");
 	fprintf(out, "\t-g\t\toutput debug status (not supported)\n");
 	fprintf(out, "\t-e\t\tstring escape character skip\n");
 	fprintf(out, "\t-u\t\tundefine symbol external\n");
 	fprintf(out, "\t-s\t\tinput from stdin\n");
-	fprintf(out, "\t-p[file]\toutput prn file (not supported)\n");
+	fprintf(out, "\t-p[file]\toutput prn file\n");
 }
 //--------------------------------------------------------------------------------------------------
 // run
@@ -239,11 +309,25 @@ int run(const std::vector<std::string> *args, FILE *in, FILE *out, FILE *errOut)
 	cmd.config.stamp = (u32)time(nullptr);
 	Assembler assembler;
 	HUFILE obj;
-	if (!assembler.assemble(&source, &cmd.config, &obj)) {
+	bool assembled = assembler.assemble(&source, &cmd.config, &obj);
+	if (cmd.config.list) {
+		// リストは、エラーがあっても作る 
+		std::string path = !cmd.listing.empty() ? cmd.listing : (cmd.fromStdin ? std::string("TMP.PRN") : ChangeExtension(cmd.input, ".prn"));
+		std::string text = MakeListing(&assembler, &name);
+		if (path == cmd.input) {
+			fprintf(errOut, "huzas: output file is the source file (%s)\n", path.c_str());
+			return (1);
+		}
+		if (!WriteFile(&path, text.data(), text.size())) {
+			fprintf(errOut, "huzas: file can't create (%s)\n", path.c_str());
+			return (1);
+		}
+	}
+	if (!assembled) {
 		const std::vector<ASERROR> *errors = assembler.errors();
 		for (size_t i = 0; i < errors->size(); i++) {
 			const ASERROR *e = &(*errors)[i];
-			fprintf(errOut, "\"%s\", line %u: %s error\n", e->file.empty() ? name.c_str() : e->file.c_str(), e->line, e->message.c_str());
+			fprintf(errOut, "%s", ErrorText(e, &name).c_str());
 			if (!e->source.empty()) {
 				fprintf(errOut, "%s\n", e->source.c_str());
 			}
@@ -257,17 +341,12 @@ int run(const std::vector<std::string> *args, FILE *in, FILE *out, FILE *errOut)
 		fprintf(errOut, "huzas: %s\n", err.c_str());
 		return (1);
 	}
-	std::string path = !cmd.output.empty() ? cmd.output : (cmd.fromStdin ? std::string("TMP.O") : DefaultOutput(cmd.input));
+	std::string path = !cmd.output.empty() ? cmd.output : (cmd.fromStdin ? std::string("TMP.O") : ChangeExtension(cmd.input, ".o"));
 	if (path == cmd.input) {
 		fprintf(errOut, "huzas: output file is the source file (%s)\n", path.c_str());
 		return (1);
 	}
-	fp = fopen(path.c_str(), "wb");
-	ok = (fp != nullptr) && (fwrite(bin.data(), 1, bin.size(), fp) == bin.size());
-	if (fp != nullptr) {
-		ok = (fclose(fp) == 0) && ok;
-	}
-	if (!ok) {
+	if (!WriteFile(&path, bin.data(), bin.size())) {
 		fprintf(errOut, "huzas: file can't create (%s)\n", path.c_str());
 		return (1);
 	}

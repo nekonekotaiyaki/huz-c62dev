@@ -19,12 +19,12 @@
 //     .db .byte .dh .hword .dw .word .ds .space .str .ascii .strz .lcomm .file .fail
 //     .include .binclude .binload .macro .endm .local .exitm .rept
 //     .if .iff .ifdef .ifndef .ifidn .ifdif .ifb .ifnb .ifcon .elseif .else .endif（assembler_pre.cpp）
-//     .list .nlist .lall .sall（リストを出力しないので、読み飛ばす）
+//     .list .nlist .lall .sall
+//     .struct .ends .defs push pop（assembler_frame.cpp）
+//     _if _elseif _else _endif _while _endwhile _do _until _loop _endloop _break _continue（assembler_flow.cpp）
 //     .ln .sline .line .bgnf .endf .bgnb .endb .dbdef（ソースデバッグ用。-g が未対応なので、読み飛ばす）
 //   標準のセグメント: cseg、dseg、bseg、zseg、gdseg、gbseg（番号は 1 から順。.defseg のものは 7 から）
 // 【未対応（エラーにする）】
-//   - push、pop（FXAS.TXT の 6.5）
-//   - .struct、.defs、_if など
 //   - .comm（fxas の .o には、大きさがどこにも入らなかったため）
 // 【CAUTION】（資料にないので、実物の fxas の出力に合わせたもの）
 //   - 各セグメントの最後は、4の倍数まで 0 で埋める
@@ -48,7 +48,9 @@
 #define	__C62DEV_AS_ASSEMBLER_H__
 
 #include <map>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 #include "common/types.h"
 #include "lib/hufile/hufile.h"
@@ -70,6 +72,8 @@ struct ASCONFIG {
 	bool		undefExtern;	// -u。定義のないシンボルを、外部のシンボルとして扱う
 	bool		longBranch;		// -z。届かない条件分岐（bcond と br）を、jcond と jr の形に広げる
 	bool		noEscape;		// -e。文字列の \ を、普通の文字にする
+	bool		locals;			// -x。公開していないラベルも、.o に公開シンボルとして書く
+	bool		list;			// -p。listing() を作る
 	u32			stamp;			// .o に入れる日時（1970年からの秒数）
 	std::vector<std::string>	defines;	// -d。定義しておくシンボル（値は 1）
 	ASReadFunc	readFile;		// nullptr なら、.include などは「見つからない」になる
@@ -87,6 +91,17 @@ struct ASERROR {
 	std::string	source;		// その行（マクロの中なら、置き換えたあとの形）
 };
 
+// リストの1行。書いてあるとおり（マクロの中なら、置き換えたあとの形）
+struct ASLISTLINE {
+	size_t		statement;	// ASERROR の statement と同じ番号
+	std::string	file;		// 最初のソースなら空
+	u32			line;
+	u32			seg;		// セグメントの番号。.struct の中なら 0
+	u32			offset;
+	bool		expanded;	// マクロか繰り返しを広げた行
+	std::string	source;
+};
+
 class Assembler {
 public:
 	Assembler();
@@ -97,6 +112,11 @@ public:
 
 	const std::vector<ASERROR> *errors() const {
 		return (&mErrors);
+	}
+
+	// リスト。ASCONFIG の list が true のときだけ
+	const std::vector<ASLISTLINE> *listing() const {
+		return (&mList);
 	}
 
 	// 疑似命令の名前か（小文字、先頭の . は取ったもの）
@@ -188,6 +208,58 @@ private:
 		ASIF_CONSTANT
 	};
 
+	// _if などの条件の、1つの節
+	enum AsTestKind {
+		ASTEST_COMPARE = 0,		// left 比較 right
+		ASTEST_FLAG,			// 今のフラグだけを見る
+		ASTEST_AND,
+		ASTEST_OR,
+		ASTEST_NOT				// a だけ
+	};
+	struct TEST {
+		AsTestKind		kind;
+		int				a;			// mTests の添字
+		int				b;
+		u32				condition;	// 成り立つときの、条件分岐の番号
+		OPERAND			left;
+		OPERAND			right;
+		AsSize			leftSize;
+		AsSize			rightSize;
+	};
+	// 閉じていない _if など。値は、RunPass の Missing の添字
+	enum AsBlockKind {
+		ASBLOCK_IF = 0,
+		ASBLOCK_WHILE,
+		ASBLOCK_DO,
+		ASBLOCK_LOOP
+	};
+	struct BLOCK {
+		AsBlockKind	kind;
+		size_t		statement;	// 始めた行
+		u32			top;		// 繰り返しの先頭（中のラベルの番号）
+		u32			next;		// _if: 次の条件か _else。ほか: _continue の行き先
+		u32			end;
+		bool		closed;		// _if: もう _else があった
+		bool		counted;	// _loop: カウンタがある
+		u32			reg;		// カウンタ
+		std::string	text;		// _while: 条件の行と、条件の始まり
+		size_t		pos;
+	};
+	// 中で使うラベル。名前はない
+	struct INNER {
+		u32			seg;
+		u32			offset;
+	};
+	// push、pop の1つ
+	struct PUSHITEM {
+		std::string	name;		// 付けた名前。なければ空
+		AsOperandKind	kind;	// ASOPERAND_REGISTER、ASOPERAND_SYSTEM、ASOPERAND_IMMEDIATE（大きさだけ）
+		u32			reg;
+		u32			size;
+		bool		outside;	// ( ) の中。もう積んであるもの
+		u32			offset;
+	};
+
 	void ResetSegments();
 	void DefineOptions(const ASCONFIG *config);
 	void BeginPass(u32 pass);
@@ -224,11 +296,14 @@ private:
 	bool ReadRegister(ASCURSOR *cur, u32 *reg);
 	bool ReadSystemRegister(ASCURSOR *cur, u32 *reg);
 	bool ReadImmediate(ASCURSOR *cur, ASVALUE *value);
-	bool ReadOperand(ASCURSOR *cur, OPERAND *op, u32 index);
+	bool ReadOperand(ASCURSOR *cur, OPERAND *op, bool side);
 	bool ReadComma(ASCURSOR *cur);
-	void Classify(ASVALUE *value, u32 index, SHAPE *shape);
+	bool Classify(ASVALUE *value, bool immediate, SHAPE *shape);
 
 	bool CheckAt(u32 reg);
+	bool CheckBase(const OPERAND *op);
+	bool Move(OPERAND *src, OPERAND *dst, AsSize size);
+	bool Calc(const ASOPCODE *op, AsSize size, OPERAND *src, OPERAND *dst);
 	bool LoadImmediate(const OPERAND *op, AsSize size, u32 reg);
 	bool LoadMemory(const OPERAND *op, u32 code, AsSize size, bool canUseAt, u32 reg);
 	bool StoreMemory(const OPERAND *op, u32 code, AsSize size, bool canUseAt, u32 reg);
@@ -267,6 +342,43 @@ private:
 	bool DirInclude(ASCURSOR *cur, u32 arg);
 	bool DirBinload(ASCURSOR *cur, u32 arg);
 
+	// _if など（assembler_flow.cpp）
+	int AddTest(AsTestKind kind, int a, int b);
+	int ReadTest(ASCURSOR *cur, int level, u32 depth);
+	int ReadCompareTest(ASCURSOR *cur);
+	bool ReadSize(ASCURSOR *cur, AsSize *size);
+	bool PutCompare(const TEST *test, u32 *condition);
+	bool PutTest(int no, bool sense, const ASVALUE *target);
+	bool PutTestTo(int no, bool sense, u32 label);
+	bool ReadCondition(ASCURSOR *cur, int *root);
+	u32 NewInner();
+	void PlaceInner(u32 label);
+	void InnerValue(u32 label, ASVALUE *value) const;
+	bool JumpInner(u32 condition, u32 label);
+	BLOCK *OpenBlock(AsBlockKind kind);
+	bool FlowIf(ASCURSOR *cur, u32 arg);
+	bool FlowElse(ASCURSOR *cur, u32 arg);
+	bool FlowEndif(ASCURSOR *cur, u32 arg);
+	bool FlowWhile(ASCURSOR *cur, u32 arg);
+	bool FlowEndwhile(ASCURSOR *cur, u32 arg);
+	bool FlowDo(ASCURSOR *cur, u32 arg);
+	bool FlowUntil(ASCURSOR *cur, u32 arg);
+	bool FlowLoop(ASCURSOR *cur, u32 arg);
+	bool FlowEndloop(ASCURSOR *cur, u32 arg);
+	bool FlowJump(ASCURSOR *cur, u32 arg);
+
+	// .struct、.defs、push、pop（assembler_frame.cpp）
+	bool DefineStruct(ASCURSOR *cur, const std::string *name, bool isPublic);
+	bool DefineText(ASCURSOR *cur, const std::string *name);
+	static bool IsRawText(const std::string *directive);
+	bool ReplaceTexts(ASCURSOR *cur);
+	bool AppendReplaced(const std::string *text, size_t top, std::vector<std::string> *active, std::string *out);
+	bool DirNoName(ASCURSOR *cur, u32 arg);
+	bool DirEnds(ASCURSOR *cur, u32 arg);
+	bool ReadPushItem(ASCURSOR *cur, bool outside, std::vector<PUSHITEM> *items);
+	bool ReadPushList(ASCURSOR *cur, std::vector<PUSHITEM> *items, u32 *size);
+	bool DirPush(ASCURSOR *cur, u32 arg);
+
 	// 疑似命令
 	bool DirSeg(ASCURSOR *cur, u32 arg);
 	bool DirDefseg(ASCURSOR *cur, u32 arg);
@@ -282,6 +394,7 @@ private:
 	bool DirFile(ASCURSOR *cur, u32 arg);
 	bool DirFail(ASCURSOR *cur, u32 arg);
 	bool DirEnd(ASCURSOR *cur, u32 arg);
+	bool DirList(ASCURSOR *cur, u32 arg);
 	bool DirIgnore(ASCURSOR *cur, u32 arg);
 	bool DirUnsupported(ASCURSOR *cur, u32 arg);
 
@@ -291,8 +404,12 @@ private:
 	int FindSegment(const std::string *name) const;
 	int AddSegment(const std::string *name, u32 flags);
 	SEGMENT *Current() {
-		return (&mSegments[mSeg]);
+		return (mInStruct ? &mStructArea : &mSegments[mSeg]);
 	}
+	u8 SegmentNumber() const {
+		return (mInStruct ? 0 : (u8)(mSeg + 1));
+	}
+	void AddList(const ASLINE *line);
 	void PutByte(u32 v);
 	bool PutData(u32 v, u32 size);
 	bool PutZero(u32 count, u32 fill);
@@ -313,7 +430,8 @@ private:
 	std::map<std::string, std::string>	mBinaries;		// .binclude と .binload で読んだファイル
 	std::vector<CONDITION>	mConditions;
 	size_t					mStatement;		// 今の行（mLines の添字。パス1とパス2で同じ）
-	std::vector<SHAPE>		mShapes;		// パス1で決めた、値の作り方（1行に2つ）
+	std::vector<std::vector<SHAPE>>	mShapes;	// パス1で決めた、値の作り方（行ごとに、読んだ順）
+	size_t					mShapeIndex;	// 今の行で、次に使うもの
 	bool					mForward;		// 今のオペランドで、まだ定義のないシンボルを使った（パス1）
 	bool					mUndecided;		// 今の行で、まだ値の決まらないシンボルを使った（パス1）
 	bool					mFixed;			// パス1でも値が決まっていないといけない行（.ds、.equ など）
@@ -321,9 +439,28 @@ private:
 	bool					mAllPublic;
 	bool					mUndefExtern;
 	bool					mLongBranch;	// -z
-	std::vector<bool>		mWideBranches;	// 広げた条件分岐の行
+	std::set<std::pair<size_t, u32>>	mWideBranches;	// 広げた条件分岐（行と、その行の中で何番目か）
+	u32						mBranchIndex;	// 今の行で、次の条件分岐の番号
 	bool					mGrown;			// 今回のパスで、広げる行が増えた
 	bool					mNoEscape;
+	bool					mAborted;		// パス1を、途中でやめた
+
+	std::vector<BLOCK>		mBlocks;
+	std::vector<INNER>		mInner;			// パス1で決めた位置を、パス2で使う
+	u32						mInnerNo;		// 次のラベルの番号
+	std::vector<TEST>		mTests;			// 今の条件
+
+	bool					mInStruct;
+	SEGMENT					mStructArea;	// .struct の中の、今の位置
+	std::string				mStructName;
+	int						mStructReg;		// なければ -1
+	bool					mStructPublic;
+	size_t					mStructStatement;
+	std::map<std::string, std::string>	mTexts;		// .defs（パス1だけ）
+
+	std::vector<ASLISTLINE>	mList;
+	bool					mListOn;		// .list、.nlist
+	bool					mListMacro;		// .lall、.sall
 };
 
 }	// as
