@@ -138,5 +138,16 @@ target_link_libraries(test_cp PRIVATE
 
 add_test(NAME test_cp COMMAND test_cp)
 
+# C コンパイラ
+add_executable(test_c
+	c/test_c.cpp
+)
+
+target_link_libraries(test_c PRIVATE
+	c62dev_c
+)
+
+add_test(NAME test_c COMMAND test_c)
+
 # tools/test.sh が、このターゲットだけをビルドする。テストを足したら、ここに加える
-add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp)
+add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp test_c)
