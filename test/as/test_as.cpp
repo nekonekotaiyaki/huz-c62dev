@@ -306,7 +306,6 @@ static void testMacro(void)
 		{ "add 4(rg0),at",			"!register at is used by macro expansion" },
 		{ "ld (rg0),rg1",			"!bad opecode" },
 		{ "add.x rg0,rg1",			"!bad opecode" },
-		{ "push rg0",				"!not supported yet" },
 	};
 	static const char *Pre = "\textern e\n\t.zextern z\n\t.zextern[gp] g\n";
 	static const char *Post = "late equ 7\n";
@@ -413,7 +412,7 @@ static void testData(void)
 	CHECK_STR(Bytes("\tds x\nx equ 1\n"), "1:expression not decide");
 	CHECK_STR(Bytes("\tdb 1,\n"), "1:illegal operand");
 	CHECK_STR(Bytes("\tfail \"stop\"\n"), "1:stop");
-	CHECK_STR(Bytes("\tstruct\n"), "1:not supported yet");
+	CHECK_STR(Bytes("\tcomm a,4\n"), "1:not supported yet");
 
 	// 日本語は Shift-JIS になる。「表」の2バイト目は \ と同じ 5C 
 	CHECK_STR(Bytes("\tdb \"\xE8\xA1\xA8\\n\"\n"), "955C0A00");
@@ -732,6 +731,198 @@ static void testInclude(void)
 	CHECK(f.segments[0].size == (((2 + 2) + (6 + 300) + (2 + 2) + 3) & ~3u));
 }
 
+// ここから testFlow まで、期待する値は、実物の fxas の出力（わざと変えたところは、assembler_frame.cpp と assembler_flow.cpp の冒頭）と、
+// 同じ意味の、ふつうの命令
+static void testStruct(void)
+{
+	HUFILE f;
+	std::string err;
+	// FXAS.TXT の 4.4 の例 
+	CHECK_STR(Bytes("sval .struct 100\ntag1 .ds 2\ntag2 .ds 2\ntag3 .ds 4\ntag4 .ds 4\n\t.ends\n\tdb sval,tag1,tag2,tag3,tag4\n"), "70646668" "6C000000");
+	const std::string sp = "auto struct[sp]\ni: ds 2\nj: ds 2\n\tends\n";
+	CHECK_STR(Bytes(sp + "\tadd #-auto,sp\n\tmov i,ra1\n\tmov j,ra1\n\tmov ra1,j\n\tmov #j,ra1\n\tadd #auto,sp\n"),
+		Bytes("\tadd #-4,sp\n\tmov 0(sp),ra1\n\tmov 2(sp),ra1\n\tmov ra1,2(sp)\n\tmov #2,ra1\n\tadd #4,sp\n"));
+	CHECK_STR(Bytes(sp + "\tmov j+4,rg0\n\tld.h j,rg0\n\tst.b rg0,i\n\tadd j,rg0\n\tadd rg0,j\n\tlea j,rg0\n\tmov j(rg1),rg0\n\tcmp #3,j\n"),
+		Bytes("\tmov 6(sp),rg0\n\tld.h 2(sp),rg0\n\tst.b rg0,0(sp)\n\tadd 2(sp),rg0\n\tadd rg0,2(sp)\n\tlea 2(sp),rg0\n\tmov 2(rg1),rg0\n\tcmp #3,2(sp)\n"));
+	CHECK_STR(Bytes("a struct\nx ds 3\ny ds 1\n\talign 4\nz ds .\n\talign 8\n\tends\n\tdb a,x,y,z\n"), "08000304");
+	CHECK_STR(Bytes("a struct 3\nx align 4\ny db 4,5\nk equ 7\n\tends\n\tdb x,y,a,k\n"), "03040607");
+	CHECK_STR(Bytes("a struct -8\nx ds 4\ny ds 4\n\tends\n\tdb a,x,y\n"), "00F8FC00");
+	CHECK_STR(Bytes("a struct\nx ds 4\n\tends\na struct\nz ds 8\n\tends\n\tdb a\na set 3\n\tdb a\n"), "08030000");
+	CHECK_STR(Bytes("a struct[sp]\nx ds 4\n\tends\nk equ x\n\tifcon x\n\tmov k,rg0\n\tendif\n"), Bytes("\tmov 0(zero),rg0\n"));
+	CHECK(Assemble("a:: struct\nx:: ds 4\n\tends\n\tnop\n", &f, &err) && (f.publics.size() == 2) && (f.publics[0].name == "a"));
+
+	CHECK_STR(Bytes("\tstruct 8\n"), "1:no symbol");
+	CHECK_STR(Bytes("\tends\n"), "1:misplaced ends");
+	CHECK_STR(Bytes("\tnop\na struct\nx ds 4\n"), "2:missing ends");
+	CHECK_STR(Bytes("a struct\n\tseg dseg\n\tends\n"), "2:missing ends");
+	CHECK_STR(Bytes("a struct\nb struct\n\tends\n"), "2:misplaced struct");
+	CHECK_STR(Bytes("a struct k\nx ds 4\n\tends\nk equ 5\n"), "1:expression not decide");
+	CHECK_STR(Bytes("a equ 1\na struct\n\tends\n"), "2:multi definition");
+	CHECK_STR(Bytes("a struct\nx ds 4\n\tends\nx:\n"), "4:multi definition");
+	CHECK_STR(Bytes("\tmov x,rg0\na struct[sp]\nx ds 4\n\tends\n"), "1:expression not decide");
+	CHECK_STR(Bytes("a struct[at]\nx ds 4\n\tends\n\tmov #5,x\n"), "4:register at is used by macro expansion");
+}
+
+static void testText(void)
+{
+	CHECK_STR(Bytes("s defs \"abc\"\n\tstr s\n\tdb s\n"), "6162636162630000");
+	CHECK_STR(Bytes("s defs rg0\nt defs rg1 ; c\n\tmov s,t\n"), Bytes("\tmov rg0,rg1\n"));
+	CHECK_STR(Bytes("s defs 5\nt defs s+1\ns defs 6\n\tdb t,s,'s',s1\ns1 equ 1\n"), "07067301");
+	CHECK_STR(Bytes("s defs 5\nx equ s\n\trept s\n\tdb x\n\tendm\n"), "0505050505000000");
+	CHECK_STR(Bytes("s defs 5\nm macro a\n\tdb a\n\tstr \"&a&\"\n\tendm\n\tm s\n"), "05730000");
+	CHECK_STR(Bytes("s defs 5\n\tifdef s\n\tdb 1\n\tendif\n\tifidn s,5\n\tdb 2\n\tendif\n\tif 0\n\telseif s==5\n\tdb 3\n\tendif\n"), "01020300");
+	CHECK_STR(Bytes("s defs s+1\n\tdb s\n"), "2:undefined symbol (s)");
+	CHECK_STR(Bytes("s defs 1\ns set 5\n"), "2:symbol type not match");
+	CHECK_STR(Bytes("s = 5\ns defs 1\n"), "2:symbol type not match");
+	CHECK_STR(Bytes("s defs 1\ns:\n"), "2:multi definition");
+	CHECK_STR(Bytes("s defs nop\n\ts\n"), "2:bad opecode");
+	CHECK_STR(Bytes("\tdefs 5\n"), "1:no symbol");
+	std::string deep = "a0 defs 1111111111\n";
+	for (int i = 1; i < 12; i++) {
+		std::string p = "a" + std::to_string(i - 1);
+		deep += "a" + std::to_string(i) + " defs " + p + "+" + p + "+" + p + "+" + p + "\n";
+	}
+	CHECK_STR(Bytes(deep + "\tdw a11\n"), "13:not enough memory");
+}
+
+static void testPush(void)
+{
+	// FXAS.TXT の 6.5 の例 
+	CHECK_STR(Bytes("\tpush rg0,rg5-rg7\n\tpop rg0,rg5-rg7\n"),
+		Bytes("\tadd #-16,sp\n\tst.w rg0,0(sp)\n\tst.w rg5,4(sp)\n\tst.w rg6,8(sp)\n\tst.w rg7,12(sp)\n"
+			"\tld.w 12(sp),rg7\n\tld.w 8(sp),rg6\n\tld.w 4(sp),rg5\n\tld.w 0(sp),rg0\n\taddi #16,sp,sp\n"));
+	CHECK_STR(Bytes("\tpush (arg5:4,arg6:4),arg1:ra0,arg2:ra1,arg3:ra2,arg4:ra3,link,rg7-rg9,tmp:4\n"
+			"\tmov arg1,ra1\n\tmov arg4,ra1\n\tmov arg5,ra1\n\tmov arg6,ra1\n\tmov tmp,ra1\n\tpop 16,link,rg7-rg9,tmp:4\n"),
+		Bytes("\taddi #-36,sp,sp\n\tst.w ra0,0(sp)\n\tst.w ra1,4(sp)\n\tst.w ra2,8(sp)\n\tst.w ra3,12(sp)\n\tst.w link,16(sp)\n"
+			"\tst.w rg7,20(sp)\n\tst.w rg8,24(sp)\n\tst.w rg9,28(sp)\n"
+			"\tld.w 0(sp),ra1\n\tld.w 12(sp),ra1\n\tld.w 36(sp),ra1\n\tld.w 40(sp),ra1\n\tld.w 32(sp),ra1\n"
+			"\tld.w 28(sp),rg9\n\tld.w 24(sp),rg8\n\tld.w 20(sp),rg7\n\tld.w 16(sp),link\n\taddi #36,sp,sp\n"));
+	CHECK_STR(Bytes("\tpush buf:256,link\n\tmov #buf,ra1\n\tmov #buf+4,ra1\n"),
+		Bytes("\taddi #-260,sp,sp\n\tst.w link,256(sp)\n\tmovea #0,sp,ra1\n\tmovea #4,sp,ra1\n"));
+
+	CHECK_STR(Bytes("\tpush x:3,y:1,rg0\n\tmov y,rg1\n"), Bytes("\tadd #-8,sp\n\tst.w rg0,4(sp)\n\tmov 3(sp),rg1\n"));
+	CHECK_STR(Bytes("\tpush rg7-rg6\n"), Bytes("\tadd #-8,sp\n\tst.w rg7,0(sp)\n\tst.w rg6,4(sp)\n"));
+	CHECK_STR(Bytes("\tpush psw,rg0\n\tpop psw,rg0\n"),
+		Bytes("\tadd #-8,sp\n\tstsr psw,at\n\tst.w at,0(sp)\n\tst.w rg0,4(sp)\n\tld.w 4(sp),rg0\n\tld.w 0(sp),at\n\tldsr at,psw\n\tadd #8,sp\n"));
+	CHECK_STR(Bytes("\tpush 40000\n\tpop 40000\n"),
+		Bytes("\tmov #40000,at\n\tsub at,sp\n\tmov #40000,at\n\tadd at,sp\n"));
+	CHECK_STR(Bytes("\tpush z:4\n\tpush link,z:4\n\tmov z,rg0\n"), Bytes("\tadd #-4,sp\n\tadd #-8,sp\n\tst.w link,0(sp)\n\tmov 4(sp),rg0\n"));
+
+	CHECK_STR(Bytes("\tpush psw,at\n"), "1:register at is used by macro expansion");
+	CHECK_STR(Bytes("\tpush\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tpush #4\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tpush -4\n"), "1:illegal range value");
+	CHECK_STR(Bytes("\tpush (rg1)\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tpush x:rg0-rg2\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tpush k\nk equ 8\n"), "1:expression not decide");
+	CHECK_STR(Bytes("x equ 5\n\tpush x:rg0\n"), "2:multi definition");
+	CHECK_STR(Bytes("\tmov x,rg0\n\tpush x:rg0\n"), "1:expression not decide");
+}
+
+static void testFlow(void)
+{
+	// 条件と、成り立たないときに飛ぶ命令 
+	static const struct {
+		const char	*cond;
+		const char	*code;
+	} Table[] = {
+		{ "rg0==5",			"cmp #5,rg0\n\tbnz e" },			{ "rg0 > 5",		"cmp #5,rg0\n\tbnh e" },
+		{ "rg0>=5",			"cmp #5,rg0\n\tbl e" },			{ "rg0<5",			"cmp #5,rg0\n\tbnl e" },
+		{ "rg0<=5",			"cmp #5,rg0\n\tbh e" },			{ "rg0!=5",			"cmp #5,rg0\n\tbz e" },
+		{ "rg0 sgt 5",		"cmp #5,rg0\n\tble e" },			{ "rg0 slt -5+0",	"cmp -5(zero),rg0\n\tbge e" },
+		{ "5>rg0",			"cmp #5,rg0\n\tbnl e" },			{ "100 sge rg0",	"cmp #100,rg0\n\tbgt e" },
+		{ "rg0==rg1",		"cmp rg0,rg1\n\tbnz e" },			{ "rg0>rg1",		"cmp rg0,rg1\n\tbnl e" },
+		{ "rg0==#3+4",		"cmp #7,rg0\n\tbnz e" },			{ "rg0==(5)",		"cmp #5,rg0\n\tbnz e" },
+		{ "4(rg0)>5",		"cmp #5,4(rg0)\n\tbnh e" },		{ "4(rg0).ub sle 5",	"cmp.ub #5,4(rg0)\n\tbgt e" },
+		{ "4(rg0)>rg1",		"cmp rg1,4(rg0)\n\tbnh e" },		{ "rg1>4(rg0) .h",	"cmp.h rg1,4(rg0)\n\tbnl e" },
+		{ "u>rg0",			"cmp u,rg0\n\tbnl e" },			{ "rg0>u.b",		"cmp.b u,rg0\n\tbnh e" },
+		{ "[u]==rg0",		"cmp [u],rg0\n\tbnz e" },			{ "4[u].uh>5",		"cmp.uh #5,4[u]\n\tbnh e" },
+		{ "(rg0+)==rg1",	"cmp rg1,(rg0+)\n\tbnz e" },		{ "rg0==1.5",		"cmp #1.5,rg0\n\tbnz e" },
+		{ "==",				"bnz e" },							{ "sgt",			"ble e" },
+		{ "!=",				"bz e" },							{ "(==)",			"bnz e" },
+		{ "!(rg0==1)",		"cmp #1,rg0\n\tbz e" },			{ "((rg0==1))",		"cmp #1,rg0\n\tbnz e" },
+		{ "rg0==1&&rg1==2",	"cmp #1,rg0\n\tbnz e\n\tcmp #2,rg1\n\tbnz e" },
+		{ "rg0==1||rg1==2",	"cmp #1,rg0\n\tbz t\n\tcmp #2,rg1\n\tbnz e" },
+		{ "(rg0==1||rg1==2)&&rg2==3",	"cmp #1,rg0\n\tbz a\n\tcmp #2,rg1\n\tbnz e\na:\tcmp #3,rg2\n\tbnz e" },
+		{ "!(rg0==5&&(rg1==6||rg2==7))||rg3==1",	"cmp #5,rg0\n\tbnz t\n\tcmp #6,rg1\n\tbz a\n\tcmp #7,rg2\n\tbnz t\na:\tcmp #1,rg3\n\tbnz e" },
+	};
+	const std::string pre = "\textern u\n";
+	for (size_t i = 0; i < sizeof(Table) / sizeof(Table[0]); i++) {
+		std::string name = std::string(Table[i].cond) + "=";
+		CHECK_STR(name + Bytes(pre + "\t_if " + Table[i].cond + "\n\tnop\n\t_endif\n"), name + Bytes(pre + "\t" + Table[i].code + "\nt:\tnop\ne:\n"));
+	}
+
+	CHECK_STR(Bytes("\t_if rg0==5\n\tnop\n\t_elseif rg0==6\n\tinc rg1\n\t_else\n\tinc rg0\n\t_endif\n"),
+		Bytes("\tcmp #5,rg0\n\tbnz a\n\tnop\n\tbr e\na:\tcmp #6,rg0\n\tbnz b\n\tinc rg1\n\tbr e\nb:\tinc rg0\ne:\n"));
+	CHECK_STR(Bytes("l:\t_if rg0==1&&rg1==2 , l\n\t_if >,l\n"), Bytes("l:\tcmp #1,rg0\n\tbnz a\n\tcmp #2,rg1\n\tbz l\na:\tbh l\n"));
+	CHECK_STR(Bytes("\t_while rg0<10\n\tinc rg0\n\t_break\n\t_continue\n\t_endwhile\n"),
+		Bytes("\tbr c\nl:\tinc rg0\n\tbr e\n\tbr c\nc:\tcmp #10,rg0\n\tbl l\ne:\n"));
+	CHECK_STR(Bytes("\t_do\n\tinc rg0\n\t_continue rg1==2\n\t_break\n\t_until rg0==10||rg1==1\n"),
+		Bytes("l:\tinc rg0\n\tcmp #2,rg1\n\tbz l\n\tbr e\n\tcmp #10,rg0\n\tbz e\n\tcmp #1,rg1\n\tbnz l\ne:\n"));
+	CHECK_STR(Bytes("\t_loop #100,rg0\n\tnop\n\t_if rg1==1\n\t_break\n\t_endif\n\t_endloop\n"),
+		Bytes("\tmov #100,rg0\nl:\tnop\n\tcmp #1,rg1\n\tbnz a\n\tbr e\na:\tadd #-1,rg0\n\tbnz l\ne:\n"));
+	CHECK_STR(Bytes("\t_loop.ub 4(rg0),rg1\n\t_endloop\n\t_loop rg0,rg1\n\t_endloop\n\t_loop\n\t_continue ==\n\t_endloop\n"),
+		Bytes("\tmov.ub 4(rg0),rg1\na:\tadd #-1,rg1\n\tbnz a\n\tmov rg0,rg1\nb:\tadd #-1,rg0\n\tbnz b\nc:\tbz c\n\tbr c\n"));
+
+	// 遠い分岐。1行に分岐がいくつもあっても、遠いものだけを広げる 
+	Assembler a;
+	ASCONFIG c;
+	initConfig(&c);
+	std::string far = "l:\tnop\n\tds 300\n\t_if rg0==1&&rg1==2,l\n";
+	CHECK_STR(Bytes(far), "3:immediate bit field over");
+	c.longBranch = true;
+	HUFILE f;
+	CHECK(a.assemble(&far, &c, &f));
+	CHECK(f.segments[0].size == ((2 + 300 + 2 + 2 + 2 + 2 + 4 + 3) & ~3u));
+
+	CHECK_STR(Bytes("\t_if rg0\n\t_endif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\t_if ==5\n\t_endif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\t_if !rg0==5\n\t_endif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\t_if 4(rg0)==4(rg1)\n\t_endif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\t_if 5==4(rg1)\n\t_endif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\t_if rg0.b==5\n\t_endif\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\t_if 4(rg0)==100\n\t_endif\n"), "1:immediate bit field over");
+	CHECK_STR(Bytes("\t_if (rg0+).s==rg1\n\t_endif\n"), "1:illegal addressing mode");
+	CHECK_STR(Bytes("\t_if rg0==1\n\tnop\n"), "1:missing _endif");
+	CHECK_STR(Bytes("\t_do\n"), "1:missing _until");
+	CHECK_STR(Bytes("\t_while ==\n"), "1:missing _endwhile");
+	CHECK_STR(Bytes("\t_loop\n"), "1:missing _endloop");
+	CHECK_STR(Bytes("\t_while\n\t_endwhile\n"), "1:illegal addressing mode");
+	CHECK_STR(Bytes("\t_else\n"), "1:misplaced else directive");
+	CHECK_STR(Bytes("\t_if ==\n\t_else\n\t_elseif ==\n\t_endif\n"), "3:misplaced elseif directive");
+	CHECK_STR(Bytes("\t_endif\n"), "1:misplaced endif directive");
+	CHECK_STR(Bytes("\t_until ==\n"), "1:misplaced until");
+	CHECK_STR(Bytes("\t_endwhile\n"), "1:misplaced endwhile");
+	CHECK_STR(Bytes("\t_endloop\n"), "1:misplaced endloop");
+	CHECK_STR(Bytes("\t_if ==\n\t_break\n\t_endif\n"), "2:misplaced break");
+	CHECK_STR(Bytes("\t_continue\n"), "1:misplaced continue");
+}
+
+static void testListing(void)
+{
+	Assembler a;
+	ASCONFIG c;
+	HUFILE f;
+	initConfig(&c);
+	c.readFile = ReadTestFile;
+	c.list = true;
+	std::string src = "\tnop\n\tinclude one.inc\nm macro x\n\tdb x\n\tendm\n\tm 5\n\tif 0\n\tnop\n\tendif\n\tnlist\n\tnop\n\tlist\n\tsall\n\tm 6\n"
+		"\tlall\n\tm 7\n\tseg dseg\ns struct\nx ds 4\n\tends\n";
+	CHECK(a.assemble(&src, &c, &f));
+	std::string text;
+	for (size_t i = 0; i < a.listing()->size(); i++) {
+		const ASLISTLINE *l = &(*a.listing())[i];
+		text += l->file + std::to_string(l->line) + ":" + std::to_string(l->seg) + ":" + std::to_string(l->offset) + (l->expanded ? "+ " : " ");
+	}
+	CHECK_STR(text, "1:1:0 2:1:2 one.inc1:1:2 3:1:3 4:1:3 5:1:3 6:1:3 6:1:3+ 7:1:4 10:1:4 13:1:6 14:1:6 15:1:7 16:1:7 16:1:7+ 17:1:8 18:2:0 19:0:0 20:0:4 ");
+
+	// -x 
+	c.locals = true;
+	src = "\tglobl p\np:\nl:\tnop\n.d:\n@c:\nk equ 1\ns struct\nx ds 4\n\tends\n";
+	CHECK(a.assemble(&src, &c, &f));
+	CHECK(f.publics.size() == 3);
+}
+
 // 壊れた入力で、落ちないこと
 static void testBroken(void)
 {
@@ -750,6 +941,9 @@ static void testBroken(void)
 	static const char *const Words[] = {
 		"\tif 1\n", "\tif 0\n", "\tifdef m\n", "\telse\n", "\telseif 1\n", "\tendif\n", "\tendm\n", "\trept 2\n", "\trept 0\n",
 		"m macro x\n", "m macro x,y\n", "\tm 1\n", "\tm\n", "\tm x,&x&\n", "\tlocal x\n", "\tlocal a,b\n", "\texitm\n", "x:\n", "&x&:\n",
+		"\t_if rg0==1 && (rg1==2 || x==3)\n", "\t_else\n", "\t_elseif !(==)\n", "\t_endif\n", "\t_while rg0>x,x\n", "\t_endwhile\n", "\t_do\n",
+		"\t_until b.h==rg0\n", "\t_loop #3,rg0\n", "\t_endloop\n", "\t_break x<rg1\n", "\t_continue\n", "s struct[sp]\n", "\tends\n", "\tds 200\n",
+		"\tpush x:rg0,(b:4),psw\n", "\tpop rg1-rg3\n", "t defs x+t\n", "\tdw t,s\n", "\tmov b,s\n",
 		"a:\tdb a\n", "\tdb \"&x&\"\n", "\tinclude mac.inc\n", "\tinclude exitm.inc\n", "\tinclude chain9\n", "\tim x\n", "\tend\n", "\tm \"\n",
 	};
 	for (int n = 0; n < 20000; n++) {
@@ -781,6 +975,11 @@ int main(void)
 	testRepeat();
 	testCondition();
 	testInclude();
+	testStruct();
+	testText();
+	testPush();
+	testFlow();
+	testListing();
 	testBroken();
 	printf("%d checks, %d failed\n", gCount, gFail);
 	return (gFail ? 1 : 0);

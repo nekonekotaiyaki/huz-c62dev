@@ -70,6 +70,8 @@ ASSYMBOL *SymbolTable::get(const std::string *name)
 	s.isPublic = false;
 	s.isExtern = false;
 	s.baseReg = -1;
+	s.frameReg = -1;
+	s.isAddress = false;
 	s.ready = false;
 	s.externNo = 0;
 	mIndex[*name] = mSymbols.size();
@@ -89,15 +91,17 @@ void SymbolTable::beginPass()
 //--------------------------------------------------------------------------------------------------
 // publics
 // Desc		: 公開シンボルを、.o に書く順に並べる
+// Param	: 公開していないラベルも入れるなら true（@ で始まるものと、数の名前は入れない）
 // Return	: 公開シンボル（この表を変えるまで有効）
 //--------------------------------------------------------------------------------------------------
-std::vector<const ASSYMBOL *> SymbolTable::publics() const
+std::vector<const ASSYMBOL *> SymbolTable::publics(bool locals) const
 {
 	// 後から入ったものを先に並べてから、番号の順にする（同じ番号の中の順番は、変わらない）
 	std::vector<const ASSYMBOL *> list;
 	for (size_t i = mSymbols.size(); i > 0; i--) {
 		const ASSYMBOL *s = &mSymbols[i - 1];
-		if (s->isPublic && (s->kind != ASSYM_NONE)) {
+		bool local = locals && (s->kind == ASSYM_LABEL) && (s->type == ASTYPE_REL) && (s->name[0] != '@');
+		if ((s->isPublic || local) && (s->kind != ASSYM_NONE) && (s->kind != ASSYM_TEXT)) {
 			list.push_back(s);
 		}
 	}

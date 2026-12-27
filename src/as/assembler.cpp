@@ -2,7 +2,8 @@
 // File		: assembler.cpp
 // Desc		: アセンブラの本体
 //			: パス1で、ソースを読んで、ラベルの位置とシンボルの値を決める。パス2で、バイト列とリロケーションを作る。
-//			: 命令の処理は assembler_inst.cpp、マクロと条件アセンブルとインクルードは assembler_pre.cpp
+//			: 命令の処理は assembler_inst.cpp、マクロと条件アセンブルとインクルードは assembler_pre.cpp、
+//			: _if などの構造化マクロは assembler_flow.cpp、.struct と .defs と push、pop は assembler_frame.cpp
 //--------------------------------------------------------------------------------------------------
 #include "assembler.h"
 #include <algorithm>
@@ -19,6 +20,12 @@ using namespace c62dev::hufile;
 #define	ASDECL_PUBLIC		(1)
 #define	ASDECL_EXTERN		(2)
 
+// DirList の arg 
+#define	ASLIST_ON			(0)
+#define	ASLIST_OFF			(1)
+#define	ASLIST_MACRO_ON		(2)
+#define	ASLIST_MACRO_OFF	(3)
+
 namespace c62dev {
 namespace as {
 
@@ -34,6 +41,8 @@ void initConfig(ASCONFIG *config)
 	config->longBranch = false;
 	config->noEscape = false;
 	config->stamp = 0;
+	config->locals = false;
+	config->list = false;
 	config->defines.clear();
 	config->readFile = nullptr;
 	config->user = nullptr;
@@ -99,18 +108,35 @@ const Assembler::DIRECTIVE Assembler::Directives[] = {
 	{ "elseif",		&Assembler::DirElseif,		0 },
 	{ "else",		&Assembler::DirElse,		0 },
 	{ "endif",		&Assembler::DirEndif,		0 },
-	// リストを出力しないので、意味を持たないもの 
-	{ "list",		&Assembler::DirIgnore,		0 },
-	{ "nlist",		&Assembler::DirIgnore,		0 },
-	{ "lall",		&Assembler::DirIgnore,		0 },
-	{ "sall",		&Assembler::DirIgnore,		0 },
+	{ "list",		&Assembler::DirList,		ASLIST_ON },
+	{ "nlist",		&Assembler::DirList,		ASLIST_OFF },
+	{ "lall",		&Assembler::DirList,		ASLIST_MACRO_ON },
+	{ "sall",		&Assembler::DirList,		ASLIST_MACRO_OFF },
+	{ "defs",		&Assembler::DirNoName,		0 },
+	{ "struct",		&Assembler::DirNoName,		0 },
+	{ "ends",		&Assembler::DirEnds,		0 },
+	{ "push",		&Assembler::DirPush,		0 },
+	{ "pop",		&Assembler::DirPush,		1 },
+	{ "_if",		&Assembler::FlowIf,			0 },
+	{ "_elseif",	&Assembler::FlowElse,		1 },
+	{ "_else",		&Assembler::FlowElse,		0 },
+	{ "_endif",		&Assembler::FlowEndif,		0 },
+	{ "_while",		&Assembler::FlowWhile,		0 },
+	{ "_endwhile",	&Assembler::FlowEndwhile,	0 },
+	{ "_do",		&Assembler::FlowDo,			0 },
+	{ "_until",		&Assembler::FlowUntil,		0 },
+	{ "_loop",		&Assembler::FlowLoop,		ASSIZE_W },
+	{ "_loop.b",	&Assembler::FlowLoop,		ASSIZE_B },
+	{ "_loop.h",	&Assembler::FlowLoop,		ASSIZE_H },
+	{ "_loop.w",	&Assembler::FlowLoop,		ASSIZE_W },
+	{ "_loop.s",	&Assembler::FlowLoop,		ASSIZE_S },
+	{ "_loop.ub",	&Assembler::FlowLoop,		ASSIZE_UB },
+	{ "_loop.uh",	&Assembler::FlowLoop,		ASSIZE_UH },
+	{ "_endloop",	&Assembler::FlowEndloop,	0 },
+	{ "_break",		&Assembler::FlowJump,		0 },
+	{ "_continue",	&Assembler::FlowJump,		1 },
 	// FXAS.TXT にあるが、まだ対応していないもの 
 	{ "comm",		&Assembler::DirUnsupported,	0 },
-	{ "defs",		&Assembler::DirUnsupported,	0 },
-	{ "struct",		&Assembler::DirUnsupported,	0 },
-	{ "ends",		&Assembler::DirUnsupported,	0 },
-	{ "push",		&Assembler::DirUnsupported,	0 },
-	{ "pop",		&Assembler::DirUnsupported,	0 },
 	{ nullptr,		nullptr,					0 }
 };
 
@@ -134,6 +160,16 @@ Assembler::Assembler()
 	mPass = 0;
 	mConfig = nullptr;
 	mStatement = 0;
+	mShapeIndex = 0;
+	mBranchIndex = 0;
+	mInnerNo = 0;
+	mInStruct = false;
+	mStructReg = -1;
+	mStructPublic = false;
+	mStructStatement = 0;
+	mListOn = false;
+	mListMacro = false;
+	mAborted = false;
 	mForward = false;
 	mUndecided = false;
 	mFixed = false;
@@ -241,6 +277,12 @@ void Assembler::BeginPass(u32 pass)
 {
 	mPass = pass;
 	mEnd = false;
+	mInStruct = false;
+	mBlocks.clear();
+	mInnerNo = 0;
+	if (pass == 1) {
+		mInner.clear();
+	}
 	mFiles.clear();
 	mScope.clear();
 	mSymbols.beginPass();
@@ -255,8 +297,12 @@ void Assembler::BeginPass(u32 pass)
 //--------------------------------------------------------------------------------------------------
 void Assembler::ReadPass(const std::string *source, const ASCONFIG *config)
 {
-	static const SHAPE Wide = { ASSHAPE_WIDE, 0 };
 	BeginPass(1);
+	mAborted = false;
+	mListOn = config->list;
+	mListMacro = true;
+	mList.clear();
+	mTexts.clear();
 	mConfig = config;
 	mLines.clear();
 	mShapes.clear();
@@ -272,9 +318,9 @@ void Assembler::ReadPass(const std::string *source, const ASCONFIG *config)
 		}
 		mStatement = mLines.size();
 		mLines.push_back(line);
-		mShapes.resize(mLines.size() * 2, Wide);
-		if (mWideBranches.size() < mLines.size()) {
-			mWideBranches.push_back(false);
+		mShapes.push_back(std::vector<SHAPE>());
+		if (!skip) {
+			AddList(&line);
 		}
 		if (mLines.size() > AS_LINE_MAX) {
 			Abort("not enough memory");
@@ -287,6 +333,7 @@ void Assembler::ReadPass(const std::string *source, const ASCONFIG *config)
 			AddError();
 		}
 	}
+	mInStruct = false;
 	for (size_t i = 0; i < mConditions.size(); i++) {
 		mStatement = mConditions[i].statement;
 		Fail("missing endif");
@@ -308,6 +355,22 @@ void Assembler::RunPass()
 			AddError();
 		}
 	}
+	if (mAborted) {
+		return;
+	}
+
+	// 閉じ忘れ。始めた行を示す 
+	if (mInStruct) {
+		mStatement = mStructStatement;
+		Fail("missing ends");
+		AddError();
+	}
+	static const char *const Missing[] = { "missing _endif", "missing _endwhile", "missing _until", "missing _endloop" };
+	for (size_t i = 0; i < mBlocks.size(); i++) {
+		mStatement = mBlocks[i].statement;
+		Fail(Missing[mBlocks[i].kind]);
+		AddError();
+	}
 }
 //--------------------------------------------------------------------------------------------------
 // DoLine
@@ -319,6 +382,8 @@ bool Assembler::DoLine(bool skip)
 {
 	mUndecided = false;
 	mFixed = false;
+	mShapeIndex = 0;
+	mBranchIndex = 0;
 	mError.clear();
 	const std::string *text = &mLines[mStatement].text;
 	if (skip) {
@@ -367,6 +432,7 @@ bool Assembler::Fail(const char *msg)
 bool Assembler::Abort(const char *msg)
 {
 	mEnd = true;
+	mAborted = true;
 	mConditions.clear();
 	return (Fail(msg));
 }
@@ -382,7 +448,7 @@ void Assembler::InitCursor(ASCURSOR *cur, const std::string *line)
 	cur->text = line;
 	cur->pos = 0;
 	cur->noEscape = mNoEscape;
-	cur->seg = (u8)(mSeg + 1);
+	cur->seg = SegmentNumber();
 	cur->offset = Current()->size;
 	cur->lookup = LookupThunk;
 	cur->user = this;
@@ -433,11 +499,17 @@ bool Assembler::ProcessLine(const std::string *line)
 				if (word == "macro") {
 					return (DefineMacro(&cur, &label));
 				}
+				if ((word == "struct") || (word == "defs")) {
+					return ((word == "defs") ? DefineText(&cur, &label) : DefineStruct(&cur, &label, global));
+				}
 				kind = (word == "equ") ? ASSYM_EQU : ((word == "set") ? ASSYM_SET : ASSYM_NONE);
 			}
 		}
 		if (kind != ASSYM_NONE) {
 			mFixed = true;
+			if (!ReplaceTexts(&cur)) {
+				return (false);
+			}
 			return (!global ? DefineSymbol(&cur, &label, kind) : Fail("illegal operand"));
 		}
 		cur.pos = next;
@@ -449,7 +521,7 @@ bool Assembler::ProcessLine(const std::string *line)
 			mScope = label;
 		}
 	}
-	cur.seg = (u8)(mSeg + 1);
+	cur.seg = SegmentNumber();
 	cur.offset = Current()->size;
 	if (atEnd(&cur) || (mLines[mStatement].kind == ASLINE_LABEL)) {
 		return (true);
@@ -477,6 +549,9 @@ bool Assembler::ProcessLine(const std::string *line)
 	}
 	if (!IsNameEnd(&cur) && ((*line)[cur.pos] != '[')) {		// [ は .zextern[gp]
 		return (Fail("bad opecode"));
+	}
+	if (!IsRawText(&name) && !ReplaceTexts(&cur)) {
+		return (false);
 	}
 	ASOPCODE op;
 	AsSize size;
@@ -555,9 +630,10 @@ bool Assembler::DefineLabel(const std::string *name, bool isPublic)
 			return (Fail("multi definition"));
 		}
 		s->kind = ASSYM_LABEL;
-		s->type = ASTYPE_REL;
-		s->seg = (u8)(mSeg + 1);
+		s->type = mInStruct ? ASTYPE_ABS : ASTYPE_REL;
+		s->seg = SegmentNumber();
 		s->value = Current()->size;
+		s->frameReg = mInStruct ? mStructReg : -1;
 	}
 	// @ で始まるラベルは、C コンパイラが作るローカルのラベル。公開できない 
 	if ((isPublic || mAllPublic) && ((*name)[0] != '@')) {
@@ -579,7 +655,7 @@ bool Assembler::DefineSymbol(ASCURSOR *cur, const std::string *name, AsSymbolKin
 	if ((findRegister(&lower) >= 0) || (findSystemRegister(&lower) >= 0) || isOperatorName(name)) {
 		return (Fail("multi definition"));
 	}
-	cur->seg = (u8)(mSeg + 1);
+	cur->seg = SegmentNumber();
 	cur->offset = Current()->size;
 	ASVALUE v;
 	if (!readExpr(cur, &v, &mError)) {
@@ -604,6 +680,7 @@ bool Assembler::DefineSymbol(ASCURSOR *cur, const std::string *name, AsSymbolKin
 	s->type = v.type;
 	s->seg = (v.type == ASTYPE_REL) ? v.seg : 0;
 	s->value = v.value;
+	s->frameReg = -1;
 	s->ready = true;
 	return (true);
 }
@@ -633,7 +710,13 @@ bool Assembler::Lookup(const std::string *name, ASTERM *term, std::string *err)
 		*err = "expression not decide";
 		return (false);
 	}
+	if (s->kind == ASSYM_TEXT) {
+		*err = "undefined symbol (" + s->name + ")";
+		return (false);
+	}
 	if (s->kind != ASSYM_NONE) {
+		term->baseReg = s->frameReg;
+		term->isAddress = s->isAddress;
 		term->type = s->type;
 		term->seg = s->seg;
 		term->value = s->value;
@@ -735,7 +818,7 @@ bool Assembler::PutData(u32 v, u32 size)
 	for (u32 i = 0; i < size; i++) {
 		PutByte(v >> (i * 8));
 	}
-	return ((Current()->flags & HUSEG_FLAG_BSS) ? Fail("data in bss segment") : true);
+	return (((Current()->flags & HUSEG_FLAG_BSS) && !mInStruct) ? Fail("data in bss segment") : true);
 }
 //--------------------------------------------------------------------------------------------------
 // PutZero
@@ -747,7 +830,7 @@ bool Assembler::PutData(u32 v, u32 size)
 bool Assembler::PutZero(u32 count, u32 fill)
 {
 	SEGMENT *s = Current();
-	if (count > (0xFFFFFFFFu - s->size)) {
+	if (!mInStruct && (count > (0xFFFFFFFFu - s->size))) {
 		return (Fail("illegal range value"));
 	}
 	s->used = true;
@@ -792,6 +875,9 @@ bool Assembler::DirSeg(ASCURSOR *cur, u32 arg)
 	int no = readName(cur, &name) ? FindSegment(&name) : -1;
 	if (no < 0) {
 		return (Fail("illegal segment name"));
+	}
+	if (mInStruct) {
+		return (Fail("missing ends"));
 	}
 	mSeg = (size_t)no;
 	return (true);
@@ -863,6 +949,9 @@ bool Assembler::DirDefseg(ASCURSOR *cur, u32 arg)
 bool Assembler::DirClass(ASCURSOR *cur, u32 arg)
 {
 	mFixed = true;
+	if (mInStruct) {
+		return (Fail("missing ends"));
+	}
 	size_t no = (arg == HUSEG_FLAG_TEXT) ? 0 : ((arg == HUSEG_FLAG_DATA) ? 1 : 2);		// cseg、dseg、bseg 
 	bool origin = !atEnd(cur);
 	if (origin && (((*cur->text)[cur->pos] == '"') || ((*cur->text)[cur->pos] == '\''))) {
@@ -1138,6 +1227,44 @@ bool Assembler::DirEnd(ASCURSOR *cur, u32 arg)
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
+// DirList
+// Desc		: .list、.nlist、.lall、.sall。リストに出すかどうかを切り替える
+// Param	: 位置
+//			: ASLIST_*
+//--------------------------------------------------------------------------------------------------
+bool Assembler::DirList(ASCURSOR *cur, u32 arg)
+{
+	(void)cur;
+	if ((arg == ASLIST_ON) || (arg == ASLIST_OFF)) {
+		mListOn = mConfig->list && (arg == ASLIST_ON);
+	}
+	else {
+		mListMacro = (arg == ASLIST_MACRO_ON);
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// AddList
+// Desc		: リストに1行足す（パス1だけ）。番地は、この行を処理する前のもの
+// Param	: 行
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Assembler::AddList(const ASLINE *line)
+{
+	if (!mListOn || (line->expanded && !mListMacro)) {
+		return;
+	}
+	ASLISTLINE e;
+	e.statement = mStatement;
+	e.file = *mSource.fileName(line->file);
+	e.line = line->line;
+	e.seg = SegmentNumber();
+	e.offset = Current()->size;
+	e.expanded = line->expanded;
+	e.source = line->text;
+	mList.push_back(e);
+}
+//--------------------------------------------------------------------------------------------------
 // DirIgnore
 // Desc		: ソースデバッグ用の疑似命令。読み飛ばす
 //--------------------------------------------------------------------------------------------------
@@ -1222,7 +1349,7 @@ void Assembler::MakeFile(const ASCONFIG *config, HUFILE *out)
 		out->segments.push_back(h);
 	}
 
-	std::vector<const ASSYMBOL *> list = mSymbols.publics();
+	std::vector<const ASSYMBOL *> list = mSymbols.publics(config->locals);
 	for (size_t i = 0; i < list.size(); i++) {
 		HUSYMBOL h;
 		h.name = list[i]->name;

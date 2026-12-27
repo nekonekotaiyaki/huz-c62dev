@@ -58,6 +58,8 @@ struct ASTERM {
 	AsType		type;		// 積む値。ASTYPE_EXT なら value は外部シンボルの番号（呼び出し側が決めたもの）
 	u8			seg;
 	u32			value;
+	int			baseReg;	// もとになるレジスタ（.struct[reg] と push の名前）。なければ -1
+	bool		isAddress;	// push の名前（#名前 は、アドレスになる）
 };
 
 // 式の結果
@@ -68,6 +70,8 @@ struct ASVALUE {
 	bool				isFloat;	// 浮動小数点数
 	bool				isString;	// 文字列だけの式
 	std::string			text;		// そのときの文字列（Shift-JIS）
+	int					baseReg;	// もとになるレジスタ。2つ以上あれば、最後のもの。なければ -1
+	bool				isAddress;
 	std::vector<ASTERM>	terms;		// 計算の手順
 };
 
@@ -79,7 +83,7 @@ struct ASCURSOR {
 	const std::string	*text;
 	size_t				pos;
 	bool				noEscape;	// -e。文字列の \ を、普通の文字にする
-	u8					seg;		// 現在位置（. と *）
+	u8					seg;		// 現在位置（. と *）。0 なら、.struct の中（位置は、ただの数）
 	u32					offset;
 	ASLookupFunc		lookup;
 	void				*user;
@@ -109,6 +113,12 @@ bool readString(ASCURSOR *cur, bool raw, std::string *out, std::string *err);
 
 // 式を読んで計算する。成功なら true
 bool readExpr(ASCURSOR *cur, ASVALUE *value, std::string *err);
+
+// 式のうち、比較と && || より先に結び付く部分だけを読む（_if などの条件の、片側）
+bool readSide(ASCURSOR *cur, ASVALUE *value, std::string *err);
+
+// 比較の演算子を読む（HUOP_EQ など）。なければ false で、位置は変わらない
+bool readCompare(ASCURSOR *cur, hufile::HuOperator *op);
 
 // 計算の手順（の一部）を計算する。ちょうど1つの値になれば true（結果に、手順は入らない）
 bool calcTerms(const ASTERM *terms, size_t count, ASVALUE *value);

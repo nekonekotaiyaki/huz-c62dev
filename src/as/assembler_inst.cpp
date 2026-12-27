@@ -238,11 +238,12 @@ bool Assembler::TryBase(ASCURSOR *cur, OPERAND *op)
 // Desc		: オペランドを1つ読む。形が決まっていない命令で使う
 // Param	: 位置
 //			: 格納先
-//			: 命令の中で何番目か（0 か 1）
+//			: _if などの条件の片側なら true（比較の演算子の前で止める）
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-bool Assembler::ReadOperand(ASCURSOR *cur, OPERAND *op, u32 index)
+bool Assembler::ReadOperand(ASCURSOR *cur, OPERAND *op, bool side)
 {
+	bool (*const read)(ASCURSOR *, ASVALUE *, std::string *) = side ? readSide : readExpr;
 	op->reg = 0;
 	op->step = ASSTEP_NONE;
 	mForward = false;
@@ -253,11 +254,7 @@ bool Assembler::ReadOperand(ASCURSOR *cur, OPERAND *op, u32 index)
 	// 即値 
 	if (acceptChar(cur, '#')) {
 		op->kind = ASOPERAND_IMMEDIATE;
-		if (!readExpr(cur, &op->value, &mError)) {
-			return (false);
-		}
-		Classify(&op->value, index, &op->shape);
-		return (true);
+		return (read(cur, &op->value, &mError) && Classify(&op->value, true, &op->shape));
 	}
 
 	// レジスタ 
@@ -285,7 +282,7 @@ bool Assembler::ReadOperand(ASCURSOR *cur, OPERAND *op, u32 index)
 	}
 	bool indirect = acceptChar(cur, '[');
 	if (!indirect) {
-		if (!readExpr(cur, &op->value, &mError)) {
+		if (!read(cur, &op->value, &mError)) {
 			return (false);
 		}
 		if (TryBase(cur, op)) {
@@ -301,32 +298,42 @@ bool Assembler::ReadOperand(ASCURSOR *cur, OPERAND *op, u32 index)
 		return (acceptChar(cur, ']') ? true : Fail("illegal addressing format"));
 	}
 	op->kind = ASOPERAND_DIRECT;
-	Classify(&op->value, index, &op->shape);
-	return (true);
+	return (Classify(&op->value, false, &op->shape));
 }
 //--------------------------------------------------------------------------------------------------
 // Classify
 // Desc		: 値を、どの命令で作るかを決める。パス1で決めて、パス2では、覚えておいたものを使う
 // Param	: 値
-//			: 命令の中で何番目のオペランドか（0 か 1）
+//			: 即値なら true。値(reg) を省略した形（ラベルなど）なら false
 //			: 格納先
-// Return	: なし
+// Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-void Assembler::Classify(ASVALUE *value, u32 index, SHAPE *shape)
+bool Assembler::Classify(ASVALUE *value, bool immediate, SHAPE *shape)
 {
 	// 展開する命令では、fxas は数の部分を先に計算する（dw や movea では、しない） 
 	if (value->type != ASTYPE_ABS) {
 		foldTerms(value);
 	}
-	size_t no = mStatement * 2 + index;
-	if (mPass == 2) {
-		*shape = mShapes[no];
-		return;
-	}
+	// .struct[reg] と push の名前は、レジスタからの差。#名前 は、push の名前ならアドレス、.struct の名前なら数 
+	bool frame = (value->type == ASTYPE_ABS) && (value->baseReg >= 0) && (!immediate || value->isAddress);
 	shape->kind = ASSHAPE_WIDE;
 	shape->reg = 0;
+	std::vector<SHAPE> *list = &mShapes[mStatement];
+	if (mPass == 2) {
+		if (mShapeIndex < list->size()) {
+			*shape = (*list)[mShapeIndex];
+		}
+		mShapeIndex++;
+
+		// 後ろで定義した名前だった。32ビットのアドレスの形になっているので、使えない 
+		return ((frame && (shape->kind == ASSHAPE_WIDE)) ? Fail("expression not decide") : true);
+	}
 	if (mForward) {
 		// まだ定義のないシンボルがあるので、32ビットの形 
+	}
+	else if (frame) {
+		shape->kind = ASSHAPE_BASE;
+		shape->reg = (u32)value->baseReg;
 	}
 	else if (value->type == ASTYPE_ABS) {
 		s32 v = (s32)value->value;
@@ -360,7 +367,8 @@ void Assembler::Classify(ASVALUE *value, u32 index, SHAPE *shape)
 			}
 		}
 	}
-	mShapes[no] = *shape;
+	list->push_back(*shape);
+	return (true);
 }
 
 //--------------------------------------------------------------------------------------------------
@@ -546,6 +554,19 @@ bool Assembler::CheckAt(u32 reg)
 	return ((reg != AS_REG_AT) ? true : Fail("register at is used by macro expansion"));
 }
 //--------------------------------------------------------------------------------------------------
+// CheckBase
+// Desc		: 展開で at を書き換えた後に使うメモリのオペランドが、at からの差でないか調べる
+// Param	: オペランド
+// Return	: at からの差でなければ true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::CheckBase(const OPERAND *op)
+{
+	if (op->kind == ASOPERAND_MEMORY) {
+		return (CheckAt(op->reg));
+	}
+	return (((op->kind == ASOPERAND_DIRECT) && (op->shape.kind == ASSHAPE_BASE)) ? CheckAt(op->shape.reg) : true);
+}
+//--------------------------------------------------------------------------------------------------
 // LoadImmediate
 // Desc		: 即値をレジスタに入れる
 // Param	: 即値
@@ -713,54 +734,63 @@ bool Assembler::InstMov(ASCURSOR *cur, AsSize size)
 {
 	OPERAND src;
 	OPERAND dst;
-	if (!ReadOperand(cur, &src, 0) || !ReadComma(cur) || !ReadOperand(cur, &dst, 1)) {
-		return (false);
-	}
-	src.value.isFloat = false;		// 浮動小数点数は、そのビットを入れる 
+	return (ReadOperand(cur, &src, false) && ReadComma(cur) && ReadOperand(cur, &dst, false) && Move(&src, &dst, size));
+}
+//--------------------------------------------------------------------------------------------------
+// Move
+// Desc		: mov を展開する
+// Param	: 元のオペランド
+//			: 先のオペランド
+//			: サイズ
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::Move(OPERAND *src, OPERAND *dst, AsSize size)
+{
+	src->value.isFloat = false;		// 浮動小数点数は、そのビットを入れる 
 
 	// レジスタへ 
-	if (dst.kind == ASOPERAND_REGISTER) {
-		switch (src.kind) {
+	if (dst->kind == ASOPERAND_REGISTER) {
+		switch (src->kind) {
 		case ASOPERAND_IMMEDIATE:
-			return (LoadImmediate(&src, size, dst.reg));
+			return (LoadImmediate(src, size, dst->reg));
 		case ASOPERAND_SYSTEM:
-			return (PutReg(ASCODE_STSR, src.reg, dst.reg));
+			return (PutReg(ASCODE_STSR, src->reg, dst->reg));
 		case ASOPERAND_REGISTER:
 			break;
 		default:
-			return (LoadMemory(&src, ASCODE_LD | AccessCode(size), size, true, dst.reg) && PutZeroExtend(size, dst.reg));
+			return (LoadMemory(src, ASCODE_LD | AccessCode(size), size, true, dst->reg) && PutZeroExtend(size, dst->reg));
 		}
 		if ((size == ASSIZE_UB) || (size == ASSIZE_UH)) {
 			ASVALUE mask;
 			setNumber(&mask, (size == ASSIZE_UB) ? 0xFF : 0xFFFF);
-			return (PutImm16(ASCODE_ANDI, &mask, HUREL_KIND_HALF, src.reg, dst.reg));
+			return (PutImm16(ASCODE_ANDI, &mask, HUREL_KIND_HALF, src->reg, dst->reg));
 		}
-		if (!PutReg(ASCODE_MOV, src.reg, dst.reg)) {
+		if (!PutReg(ASCODE_MOV, src->reg, dst->reg)) {
 			return (false);
 		}
 		if (IsWord(size)) {
 			return (true);
 		}
 		u32 bits = (size == ASSIZE_B) ? 24 : 16;
-		return (PutReg(ASCODE_SHL_IMM5, bits, dst.reg) && PutReg(ASCODE_SAR_IMM5, bits, dst.reg));
+		return (PutReg(ASCODE_SHL_IMM5, bits, dst->reg) && PutReg(ASCODE_SAR_IMM5, bits, dst->reg));
 	}
 
 	// システムレジスタへ 
-	if (dst.kind == ASOPERAND_SYSTEM) {
-		return ((src.kind == ASOPERAND_REGISTER) ? PutReg(ASCODE_LDSR, dst.reg, src.reg) : Fail("illegal addressing mode"));
+	if (dst->kind == ASOPERAND_SYSTEM) {
+		return ((src->kind == ASOPERAND_REGISTER) ? PutReg(ASCODE_LDSR, dst->reg, src->reg) : Fail("illegal addressing mode"));
 	}
 
 	// メモリへ 
-	if (src.kind == ASOPERAND_REGISTER) {
-		return (StoreMemory(&dst, ASCODE_ST | AccessCode(size), size, true, src.reg));
+	if (src->kind == ASOPERAND_REGISTER) {
+		return (StoreMemory(dst, ASCODE_ST | AccessCode(size), size, true, src->reg));
 	}
-	if ((src.kind != ASOPERAND_IMMEDIATE) || (dst.kind == ASOPERAND_IMMEDIATE)) {
+	if ((src->kind != ASOPERAND_IMMEDIATE) || (dst->kind == ASOPERAND_IMMEDIATE)) {
 		return (Fail("illegal addressing mode"));
 	}
-	if ((dst.kind == ASOPERAND_MEMORY) && !CheckAt(dst.reg)) {
+	if (!CheckBase(dst)) {
 		return (false);
 	}
-	return (LoadImmediate(&src, size, AS_REG_AT) && StoreMemory(&dst, ASCODE_ST | AccessCode(size), size, false, AS_REG_AT));
+	return (LoadImmediate(src, size, AS_REG_AT) && StoreMemory(dst, ASCODE_ST | AccessCode(size), size, false, AS_REG_AT));
 }
 //--------------------------------------------------------------------------------------------------
 // PutCalc
@@ -887,7 +917,7 @@ bool Assembler::InstCalc(ASCURSOR *cur, const ASOPCODE *op, AsSize size)
 {
 	OPERAND src;
 	OPERAND dst;
-	if (!ReadOperand(cur, &src, 0)) {
+	if (!ReadOperand(cur, &src, false)) {
 		return (false);
 	}
 
@@ -899,45 +929,58 @@ bool Assembler::InstCalc(ASCURSOR *cur, const ASOPCODE *op, AsSize size)
 		}
 		return (PutReg(step ? ASCODE_ADD_IMM5 : op->immCode, (op->form == ASFORM_SUB) ? (u32)-1 : 1, src.reg));
 	}
-	if (!ReadComma(cur) || !ReadOperand(cur, &dst, 1)) {
+	if (!ReadComma(cur) || !ReadOperand(cur, &dst, false)) {
 		return (false);
 	}
-	if (src.kind == ASOPERAND_SYSTEM) {
+	return (Calc(op, size, &src, &dst));
+}
+//--------------------------------------------------------------------------------------------------
+// Calc
+// Desc		: 計算の命令を展開する
+// Param	: 命令
+//			: サイズ
+//			: 元のオペランド
+//			: 計算の相手（結果も入る）のオペランド
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Assembler::Calc(const ASOPCODE *op, AsSize size, OPERAND *src, OPERAND *dst)
+{
+	if (src->kind == ASOPERAND_SYSTEM) {
 		return (Fail("illegal addressing mode"));
 	}
-	if (dst.kind == ASOPERAND_REGISTER) {
-		return (CalcRegister(op, size, &src, dst.reg));
+	if (dst->kind == ASOPERAND_REGISTER) {
+		return (CalcRegister(op, size, src, dst->reg));
 	}
 
 	// 結果がメモリに入る計算。at に読んで、計算して、書き戻す 
-	bool immediate = (src.kind == ASOPERAND_IMMEDIATE);
-	if (!immediate && (src.kind != ASOPERAND_REGISTER)) {
+	bool immediate = (src->kind == ASOPERAND_IMMEDIATE);
+	if (!immediate && (src->kind != ASOPERAND_REGISTER)) {
 		return (Fail("illegal addressing mode"));
 	}
-	if (!immediate && !CheckAt(src.reg)) {
+	if (!immediate && !CheckAt(src->reg)) {
 		return (false);
 	}
 	// cmp の結果はフラグだけなので、書き戻さない。(reg+) の更新は、フラグが変わらないように、比べる前に置く 
 	if ((op->form == ASFORM_CMP) && (size != ASSIZE_S)) {
-		if (!LoadMemory(&dst, ASCODE_LD | AccessCode(size), size, true, AS_REG_AT) || !PutZeroExtend(size, AS_REG_AT)) {
+		if (!LoadMemory(dst, ASCODE_LD | AccessCode(size), size, true, AS_REG_AT) || !PutZeroExtend(size, AS_REG_AT)) {
 			return (false);
 		}
-		return (immediate ? CalcImmediate(op, size, &src) : PutCalc(op, size, src.reg, AS_REG_AT));
+		return (immediate ? CalcImmediate(op, size, src) : PutCalc(op, size, src->reg, AS_REG_AT));
 	}
-	if ((dst.kind == ASOPERAND_MEMORY) && !CheckAt(dst.reg)) {
+	if (!CheckBase(dst)) {
 		return (false);
 	}
 	ADDRESS addr;
-	if (!ResolveAddress(&dst, false, &addr)
-		|| !PutStep(&dst, size, true)
+	if (!ResolveAddress(dst, false, &addr)
+		|| !PutStep(dst, size, true)
 		|| !PutImm16(ASCODE_LD | AccessCode(size), addr.disp, addr.kind, addr.reg, AS_REG_AT)
 		|| !PutZeroExtend(size, AS_REG_AT)) {
 		return (false);
 	}
-	if (!(immediate ? CalcImmediate(op, size, &src) : PutCalc(op, size, src.reg, AS_REG_AT))) {
+	if (!(immediate ? CalcImmediate(op, size, src) : PutCalc(op, size, src->reg, AS_REG_AT))) {
 		return (false);
 	}
-	return (PutImm16(ASCODE_ST | AccessCode(size), addr.disp, addr.kind, addr.reg, AS_REG_AT) && PutStep(&dst, size, false));
+	return (PutImm16(ASCODE_ST | AccessCode(size), addr.disp, addr.kind, addr.reg, AS_REG_AT) && PutStep(dst, size, false));
 }
 //--------------------------------------------------------------------------------------------------
 // InstLea
@@ -949,7 +992,7 @@ bool Assembler::InstLea(ASCURSOR *cur)
 {
 	OPERAND src;
 	u32 reg;
-	if (!ReadOperand(cur, &src, 0) || !ReadComma(cur) || !ReadRegister(cur, &reg)) {
+	if (!ReadOperand(cur, &src, false) || !ReadComma(cur) || !ReadRegister(cur, &reg)) {
 		return (false);
 	}
 	if (src.kind == ASOPERAND_IMMEDIATE) {
@@ -1014,21 +1057,27 @@ bool Assembler::PutJump(u32 code, const ASVALUE *value)
 //--------------------------------------------------------------------------------------------------
 bool Assembler::PutCondition(u32 condition, const ASVALUE *value)
 {
-	if (mLongBranch && mWideBranches[mStatement]) {
+	std::pair<size_t, u32> no(mStatement, mBranchIndex);		// _if などの行には、分岐がいくつもある 
+	mBranchIndex++;
+	if (mLongBranch && (mWideBranches.find(no) != mWideBranches.end())) {
 		if ((condition != ASCOND_ALWAYS) && !PutData(ASCODE_BRANCH | ((condition ^ 8) << 9) | 6, 2)) {
 			return (false);
 		}
 		return (PutJump(ASCODE_JR, value));
 	}
+	if (mPass == 1) {
+		// 届くかどうかは、パス2で調べる。ここで失敗にすると、1行に分岐がいくつもあるとき、後ろの位置がずれる 
+		return (PutData(ASCODE_BRANCH, 2));
+	}
 	u32 field = 0;
 	u32 pos = Current()->size;
 	bool ok;
-	if (mLongBranch && (mPass == 2)) {
+	if (mLongBranch) {
 		// 同じセグメントの、届く場所だけを、短いまま残す 
 		bool local = (value->type == ASTYPE_REL) && (value->seg == (mSeg + 1));
 		s32 distance = (s32)(value->value - pos);
 		if (!local || (distance < -0x100) || (distance >= 0x100)) {
-			mWideBranches[mStatement] = true;
+			mWideBranches.insert(no);
 			mGrown = true;
 			return (PutData(ASCODE_BRANCH, 2));
 		}
@@ -1078,7 +1127,7 @@ bool Assembler::Instruction(ASCURSOR *cur, const ASOPCODE *op, AsSize size)
 			&& PutImm16(op->code, &v, (op->form == ASFORM_IMM16) ? HUREL_KIND_HALF : HUREL_KIND_DISP16, reg1, reg2));
 	case ASFORM_LOAD:
 	case ASFORM_CAXI:
-		if (!ReadOperand(cur, &mem, 0) || !ReadComma(cur) || !ReadRegister(cur, &reg2)) {
+		if (!ReadOperand(cur, &mem, false) || !ReadComma(cur) || !ReadRegister(cur, &reg2)) {
 			return (false);
 		}
 		if (op->form == ASFORM_CAXI) {
@@ -1088,7 +1137,7 @@ bool Assembler::Instruction(ASCURSOR *cur, const ASOPCODE *op, AsSize size)
 		return (LoadMemory(&mem, op->code | AccessCode(size), size, false, reg2)
 			&& ((op->code != ASCODE_LD) || PutZeroExtend(size, reg2)));
 	case ASFORM_STORE:
-		return (ReadRegister(cur, &reg2) && ReadComma(cur) && ReadOperand(cur, &mem, 1)
+		return (ReadRegister(cur, &reg2) && ReadComma(cur) && ReadOperand(cur, &mem, false)
 			&& StoreMemory(&mem, op->code | AccessCode(size), size, false, reg2));
 	case ASFORM_JMP:
 		return (ReadRegister(cur, &reg1) && PutReg(op->code, reg1, 0));

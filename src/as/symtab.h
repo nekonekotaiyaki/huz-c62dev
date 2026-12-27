@@ -25,7 +25,8 @@ enum AsSymbolKind {
 	ASSYM_NONE = 0,		// まだ定義がない
 	ASSYM_LABEL,		// ラベル
 	ASSYM_EQU,			// .equ（再定義できない）
-	ASSYM_SET			// .set と =（再定義できる）
+	ASSYM_SET,			// .set と =（再定義できる）。.struct の名前と、push で付けた名前も
+	ASSYM_TEXT			// .defs（値はない。書き換える文字は、アセンブラの本体が持つ）
 };
 
 struct ASSYMBOL {
@@ -37,6 +38,8 @@ struct ASSYMBOL {
 	bool			isPublic;	// 外部から見える（.globl、.public、::）
 	bool			isExtern;	// なければ、外部のシンボルとして扱う（.globl、.extrn、-u）
 	int				baseReg;	// .zextern のシンボルの、もとになるレジスタ。ほかは -1
+	int				frameReg;	// .struct[reg] と push の名前の、もとになるレジスタ。ほかは -1
+	bool			isAddress;	// push の名前（#名前 は、アドレスになる）
 	bool			ready;		// .set の値が、このパスでもう決まっているか
 	u32				externNo;	// 外部シンボルの番号（1から）。まだなら 0
 };
@@ -59,8 +62,8 @@ public:
 		return (&mSymbols);
 	}
 
-	// 公開シンボルを、.o に書く順に並べる
-	std::vector<const ASSYMBOL *> publics() const;
+	// 公開シンボルを、.o に書く順に並べる。locals が true なら、公開していないラベルも入れる（-x）
+	std::vector<const ASSYMBOL *> publics(bool locals) const;
 
 private:
 	std::vector<ASSYMBOL>			mSymbols;

@@ -58,6 +58,7 @@ struct ASLINE {
 	u32			file;		// SourceReader::fileName() の番号
 	u32			line;		// ファイルの行（1から）。マクロと繰り返しの中なら、呼び出した行
 	bool		failed;		// もうエラーを記録した
+	bool		expanded;	// マクロか繰り返しの中の行
 	std::string	text;
 };
 
