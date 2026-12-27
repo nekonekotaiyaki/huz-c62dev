@@ -85,3 +85,13 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
   （命令、式、疑似命令を1つずつと、ランダムに作った式、プログラム、マクロの入れ子、構造化マクロ）。資料と実物が違うところ、わざと違えたところは、
   `expr.h`、`source.h`、`assembler.h`、`assembler_inst.cpp`、`assembler_pre.cpp`、`assembler_flow.cpp`、
   `assembler_frame.cpp` の冒頭
+
+## huzcp（src/cp）
+- `lexer.*` 文字の列をトークンに分ける（行のつなぎとコメントも、ここ）。`cpexpr.*` `#if` の式の計算。`preproc.*` 本体（入出力を持たない）。
+  `cprun.*` コマンドラインとファイル
+- 規格は C90 に合わせる。fxcp と違うところは、`preproc.h` の冒頭。マクロの置き換えは、トークンごとに「もう置き換えない名前」を持つ方法
+- 文字コードは変えない。UTF-8 のまま次に渡す。`#if` の中の文字定数だけは、Shift-JIS にしたときの値で計算する
+- 確かめ方
+  - SDK のヘッダとサンプル、ROM の C ソースなど214本を、実物の fxcp（DOSBox）と huzcp に通して、空白と行番号の行を除いたトークンの列が、
+    すべて一致した（約81万トークン）
+  - ランダムに作ったマクロと `#if` を、gcc の `-E -std=c90` と比べた

@@ -91,7 +91,7 @@ target_link_libraries(test_huzlink PRIVATE
 	Threads::Threads
 )
 
-add_test(NAME test_huzlink COMMAND test_huzlink test_as)
+add_test(NAME test_huzlink COMMAND test_huzlink)
 
 # アセンブラ
 add_executable(test_as
@@ -127,5 +127,16 @@ target_link_libraries(test_lbrun PRIVATE
 
 add_test(NAME test_lbrun COMMAND test_lbrun)
 
+# C のプリプロセッサ
+add_executable(test_cp
+	cp/test_cp.cpp
+)
+
+target_link_libraries(test_cp PRIVATE
+	c62dev_cp
+)
+
+add_test(NAME test_cp COMMAND test_cp)
+
 # tools/test.sh が、このターゲットだけをビルドする。テストを足したら、ここに加える
-add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun)
+add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp)

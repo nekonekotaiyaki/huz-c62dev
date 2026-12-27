@@ -12,6 +12,7 @@
 3. **IPC と `huzdb`**: PIO 経由で、実機の FXDB と同じ形でつなぐ。エミュレータの動作確認は、ここから
 4. **DOSBox から離れる**: UTF-8、64ビットの、fxcc 互換のフロントエンド（`huzcc`、`huzcp`、`huzc`）と、`huzas`
    - `huzcc` はドライバ、`huzcp` はプリプロセッサ、`huzc` は `fxc0` と `fxc1` を1つにしたもの（実機の中間形式を再現しなくて済む）
+   - `huzas` と `huzcp` は実装済み。次は `huzc`、その次が `huzcc`
    - 文字コード: ソースは UTF-8、実行時は Shift-JIS（フォントと `font_adrs` が Shift-JIS のため）。変換は、文字列リテラルを
      字句解析するところ（`huzc`、`huzas`）で、一度だけ行う。段の間は UTF-8 のまま渡す（Shift-JIS の「ダメ文字」が、
      プリプロセッサの `\` の処理を壊さないように）。`-finput-charset`、`-fexec-charset` に当たるオプションを `huzcc` が受けて渡す
