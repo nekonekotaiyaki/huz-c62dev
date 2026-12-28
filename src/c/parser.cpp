@@ -41,6 +41,7 @@ void initConfig(CCONFIG *config)
 {
 	config->unsignedChar = false;
 	config->nearDefault = false;
+	config->mergeStrings = false;
 	config->optimize = COPT_COMMON | COPT_VARIABLE;
 }
 //--------------------------------------------------------------------------------------------------

@@ -167,5 +167,16 @@ target_compile_definitions(test_gen PRIVATE
 
 add_test(NAME test_gen COMMAND test_gen)
 
+# コンパイラドライバ
+add_executable(test_ccrun
+	cc/test_ccrun.cpp
+)
+
+target_link_libraries(test_ccrun PRIVATE
+	c62dev_cc
+)
+
+add_test(NAME test_ccrun COMMAND test_ccrun)
+
 # tools/test.sh が、このターゲットだけをビルドする。テストを足したら、ここに加える
-add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp test_c test_gen)
+add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp test_c test_gen test_ccrun)

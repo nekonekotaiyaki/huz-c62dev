@@ -73,12 +73,16 @@ Emitter::~Emitter()
 // run
 // Desc		: ソースを作る
 // Param	: 格納先
+//			: 同じ文字列をまとめるなら true
 // Return	: エラーがなければ true
 //--------------------------------------------------------------------------------------------------
-bool Emitter::run(std::string *out)
+bool Emitter::run(std::string *out, bool mergeStrings)
 {
 	mOut = out;
 	out->clear();
+	if (mergeStrings) {
+		MergeStrings();
+	}
 	Header();
 	Variables();
 	for (size_t i = 0; i < mUnit->items.size(); i++) {
@@ -98,7 +102,7 @@ bool Emitter::run(std::string *out)
 	for (int k = 0; k < 3; k++) {
 		for (size_t i = 0; i < lists[k]->size(); i++) {
 			const SYMBOL *s = (*lists[k])[i];
-			if ((k == 0) && !s->addressTaken) {
+			if ((k == 0) && (!s->addressTaken || (mSameStrings.count(s) != 0))) {
 				continue;
 			}
 			Variable(s, (k == 2) ? &s->segments->bss : &s->segments->code, (k == 0) ? 1 : 4);

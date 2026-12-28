@@ -236,7 +236,7 @@ static void TestCondition(void)
 static void TestDirective(void)
 {
 	CHECK_STR(Run("#include \"a.h\"\n#include <a.h>\n#include \"z.h\"\n"), "int a;\nint inc_a;\nint z = 1; char *f = \"inc/z.h\";\n");
-	CHECK_STR(Run("#include \"sub/b.h\"\nx\n", true), "# 1 \"sub/c.h\"\nint c;\n# 2 \"sub/b.h\"\nint b;\n# 2 \"t.c\"\nx\n");
+	CHECK_STR(Run("#include \"sub/b.h\"\nx\n", true), "# 1 \"t.c\"\n# 1 \"sub/c.h\"\nint c;\n# 2 \"sub/b.h\"\nint b;\n# 2 \"t.c\"\nx\n");
 	CHECK_STR(Run("#include \"nonl.h\"\nx\n"), "int n;\nx\n");
 	CHECK_STR(Run("#define H \"a.h\"\n#define G <z.h>\n#include H\n#include G // c\n").substr(0, 13), "int a;\nint z ");
 	CHECK_STR(Run("#include \"guard.h\"\n#include \"guard.h\"\n"), "int g;\n");

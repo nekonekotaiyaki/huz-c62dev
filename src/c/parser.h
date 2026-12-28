@@ -39,6 +39,7 @@ namespace c {
 struct CCONFIG {
 	bool		unsignedChar;	// -u
 	bool		nearDefault;	// -x。何も付けない、関数の外の変数を near にする
+	bool		mergeStrings;	// -q。同じ文字列を、1つにまとめる
 	u32			optimize;		// COPT_xxx。#pragma optimize の、最初の状態
 };
 

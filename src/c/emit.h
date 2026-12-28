@@ -35,8 +35,8 @@ public:
 	Emitter(UNIT *unit, MessageList *messages);
 	virtual ~Emitter();
 
-	// ソースを作る。エラーがなければ true
-	bool run(std::string *out);
+	// ソースを作る。mergeStrings なら、同じ文字列を1つにまとめる。エラーがなければ true
+	bool run(std::string *out, bool mergeStrings = false);
 
 private:
 	// 変数とセグメント
@@ -49,6 +49,7 @@ private:
 	void Bytes(const std::string *bytes);
 	void Variables();
 	void Header();
+	void MergeStrings();
 
 	// 関数
 	void Function(const FUNCTION *f);
@@ -73,6 +74,7 @@ private:
 	Generator			mGenerator;
 	ExprBuilder			mExpr;
 	std::string			*mOut;
+	std::map<const SYMBOL *, const SYMBOL *>	mSameStrings;	// 同じ中身の、先に出てきた文字列
 	std::string			mSegment;		// 今のセグメント。分からなければ空
 	std::vector<TEXTLINE>	mLines;
 	const CODE			*mCode;

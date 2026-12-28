@@ -67,6 +67,10 @@ void Emitter::Segment(const std::string *name)
 //--------------------------------------------------------------------------------------------------
 std::string Emitter::NameOf(const SYMBOL *s)
 {
+	std::map<const SYMBOL *, const SYMBOL *>::const_iterator it = mSameStrings.find(s);
+	if (it != mSameStrings.end()) {
+		s = it->second;
+	}
 	bool isLocal = (s->kind == CSYM_STRING) || (s->serial != 0);
 	if (!isLocal && IsReserved(&s->name)) {
 		if (s->storage != CSTORE_STATIC) {
@@ -123,7 +127,8 @@ void Emitter::Header()
 		const CSEGDEF *d = &mUnit->segdefs[i];
 		*mOut += "\tdefseg\t" + d->name + ",\"" + Classes[strchr(Kinds, d->kind) - Kinds] + "\"\n";
 	}
-	std::string file = mUnit->files.empty() ? std::string() : mUnit->files[0];
+	// 0 は、huzc に渡したファイル。1 は、その最初の # 行番号 にある、元のソース 
+	std::string file = mUnit->files.empty() ? std::string() : mUnit->files[(mUnit->files.size() > 1) ? 1 : 0];
 	for (size_t i = 0; i < file.size(); i++) {
 		file[i] = (file[i] == '\\') ? '/' : file[i];
 	}
@@ -138,6 +143,29 @@ void Emitter::Header()
 		}
 		else if (s->area == CAREA_NEAR) {
 			*mOut += "\tzglobl[gp]\t" + s->name + "\n";
+		}
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// MergeStrings
+// Desc		: 同じ中身の文字列を探す
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Emitter::MergeStrings()
+{
+	std::map<std::string, const SYMBOL *> seen;
+	for (size_t i = 0; i < mUnit->strings.size(); i++) {
+		const SYMBOL *s = mUnit->strings[i];
+		if (!s->addressTaken) {
+			continue;
+		}
+		const std::string *bytes = &s->inits[0].bytes;
+		if (seen.count(*bytes) != 0) {
+			mSameStrings[s] = seen[*bytes];
+		}
+		else {
+			seen[*bytes] = s;
 		}
 	}
 }
