@@ -123,3 +123,9 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
   - ROM と CUBE と ROLLOUT を huzc で作って、エミュレータで動かし、元の `.EX` と画面を比べた（すべて同じ）
 - `test/c/test_gen.cpp` は、小さな V810 を持っていて、C のソースから実行までを通す
 - `include/stdarg.h` は、huzc 用。`...` の引数を取り出すマクロ
+
+## huzcc（src/cc）
+- `ccrun.*` だけ。huzcp、huzc、huzas、huzlk の `run()` を、同じプログラムの中で順に呼ぶ。ほかの `.exe` を探さないので、置き場所を選ばない
+- オプションは fxcc と同じ。違うところは、`ccrun.h` の冒頭
+- 途中のファイルは、環境変数 `TEMP` のフォルダーに作って、終わったら消す。`.o` は、今のフォルダーに残る
+- `_startup.o` と `_stack.o` は、自動ではリンクしない（fxcc と同じ）

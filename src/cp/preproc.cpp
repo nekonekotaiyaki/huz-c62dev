@@ -179,6 +179,12 @@ bool Preprocessor::run(const std::string *name, const std::string *source, const
 	if (!mOutTop) {
 		out->push_back('\n');
 	}
+	// 最初の行は、いつもソースの名前にする。#include で始まるソースでも、huzc に元の名前が分かるように 
+	std::string quoted = "\"" + *name + "\"";
+	std::string first = out->substr(0, out->find('\n'));
+	if (!config->noMarker && ((first.compare(0, 2, "# ") != 0) || (first.size() < quoted.size()) || (first.compare(first.size() - quoted.size(), quoted.size(), quoted) != 0))) {
+		out->insert(0, "# 1 " + quoted + "\n");
+	}
 	for (size_t i = 0; i < mErrors.size(); i++) {
 		if (!mErrors[i].warning) {
 			return (false);

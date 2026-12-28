@@ -12,10 +12,10 @@
 3. **IPC と `huzdb`**: PIO 経由で、実機の FXDB と同じ形でつなぐ。エミュレータの動作確認は、ここから
 4. **DOSBox から離れる**: UTF-8、64ビットの、fxcc 互換のフロントエンド（`huzcc`、`huzcp`、`huzc`）と、`huzas`
    - `huzcc` はドライバ、`huzcp` はプリプロセッサ、`huzc` は `fxc0` と `fxc1` を1つにしたもの（実機の中間形式を再現しなくて済む）
-   - `huzas` と `huzcp` は実装済み。`huzc` を作っているところ。その次が `huzcc`
+   - `huzas`、`huzcp`、`huzcc` は実装済み。`huzc` は、次のところまで
      1. 字句、構文、型の検査 … 実装済み
      2. コードの生成 … 実装済み。ROM と、CUBE、ROLLOUT が、DOSBox なしでできて、動く
-     3. fxcc のオプションの残り（`-C`、`-V`、`-q`、`-r`、`-y`、`-i`、`-z`）
+     3. fxcc のオプションの残り（`-C`、`-V`、`-r`、`-y`、`-i`、`-z`）
      4. 最適化（`-O2`、`#pragma optimize`。`-O` は、変数をレジスタに置くところまで実装済み）
      5. デバッグ情報（`-g`）。`huzas` と `huzlk` の対応と一緒に
    - 標準 C ライブラリは作らない。`...` を正しく扱うので、`pio_putchar` と `pio_putstr` で `printf` に当たるものを自作できる

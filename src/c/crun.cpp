@@ -85,6 +85,9 @@ static bool ParseArgs(const std::vector<std::string> *args, CCOMMAND *cmd, std::
 		else if (*a == "-x") {
 			cmd->config.nearDefault = true;
 		}
+		else if (*a == "-q") {
+			cmd->config.mergeStrings = true;
+		}
 		else if (*a == "-O") {
 			cmd->config.optimize |= COPT_REGISTER;
 		}
@@ -122,6 +125,7 @@ static void PrintUsage(FILE *out)
 	fprintf(out, "\t-u\t\tchar is unsigned\n");
 	fprintf(out, "\t-x\t\tglobal variables are near\n");
 	fprintf(out, "\t-O\t\toptimize\n");
+	fprintf(out, "\t-q\t\tmerge same strings\n");
 	fprintf(out, "\t-T\t\tprint syntax tree\n");
 	fprintf(out, "\t-v\t\tversion\n");
 }
@@ -192,7 +196,7 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 	}
 	else if (ok) {
 		Emitter emitter(&unit, &messages);
-		ok = emitter.run(&text);
+		ok = emitter.run(&text, cmd.config.mergeStrings);
 	}
 	const std::vector<CMESSAGE> *list = messages.messages();
 	for (size_t i = 0; i < list->size(); i++) {
