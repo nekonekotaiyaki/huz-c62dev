@@ -16,6 +16,16 @@ add_library(c62dev_c STATIC
 	parser_init.cpp
 	parser_stmt.cpp
 	parser_expr.cpp
+	ir.h
+	ir.cpp
+	gen.h
+	gen.cpp
+	gen_expr.cpp
+	regalloc.h
+	regalloc.cpp
+	emit.h
+	emit.cpp
+	emit_data.cpp
 	dump.h
 	dump.cpp
 	crun.h

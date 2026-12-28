@@ -11,6 +11,7 @@
 // 【fxcc と違うところ】
 //   - 1[a] のように、整数を左に書いてもよい。関数の番地は &f でも f でも *f でも同じ
 //   - 初期値などの定数の式で、? : と && と || と ! と、番地どうしの引き算を使える
+//   - unsigned で、32ビットより短いビットフィールドは、C90 のとおり、計算の前に int になる（fxcc は unsigned のまま）
 //   - 定数の 0 での割り算はエラーにする（fxcc は止まる）
 //   - 構造体どうしの比較と、構造体を条件にするのは、エラーにする（fxcc は、先頭の4バイトだけを見る）
 //--------------------------------------------------------------------------------------------------
@@ -84,7 +85,7 @@ private:
 	}
 	NODE *Cast(const CTYPE *type, NODE *x);
 	NODE *Promote(NODE *x);
-	const CTYPE *CommonType(const NODE *left, const NODE *right) const;
+	const CTYPE *CommonType(NODE *left, NODE *right);
 	bool CheckOperand(const NODE *x);
 	bool CheckLvalue(const NODE *x, bool initialize);
 	NODE *Arithmetic(CNodeOp op, NODE *left, NODE *right);

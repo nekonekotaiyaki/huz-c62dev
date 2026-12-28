@@ -336,6 +336,7 @@ static void testMacro(void)
 	CHECK_STR(Relocs("\tseg zseg\nz:\tds 4\n\tseg gbseg\ng:\tds 4\n\tseg cseg\n\tmov z,rg0\n\tmov g,rg0\n"),
 		"0002" "800005040000" "0004" "800005060000" "0000");
 	CHECK_STR(Bytes("\t.zextern[gp z\n"), "1:illegal operand");
+	CHECK_STR(Bytes("\tzglobl a\n\tzglobl[gp] b\n\tmov.w #a,r10\n\tmov.w #b,r10\n"), Bytes("\t.zextern a\n\t.zextern[gp] b\n\tmov.w #a,r10\n\tmov.w #b,r10\n"));
 }
 
 // -z。届かない条件分岐を広げる

@@ -3,7 +3,13 @@
 // Desc		: huzc の実行
 //--------------------------------------------------------------------------------------------------
 #include "crun.h"
+#include <stdio.h>
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include "dump.h"
+#include "emit.h"
 #include "parser.h"
 #include "version.h"
 
@@ -12,6 +18,7 @@ namespace c {
 
 struct CCOMMAND {
 	std::string	input;
+	std::string	output;		// 空なら標準出力
 	u32			level;
 	bool		tree;
 	bool		help;
@@ -60,11 +67,11 @@ static bool ParseArgs(const std::vector<std::string> *args, CCOMMAND *cmd, std::
 	for (size_t i = 0; i < args->size(); i++) {
 		const std::string *a = &(*args)[i];
 		if ((a->size() < 2) || ((*a)[0] != '-')) {
-			if (!cmd->input.empty()) {
+			if (!cmd->output.empty()) {
 				*err = "too many files (" + *a + ")";
 				return (false);
 			}
-			cmd->input = *a;
+			(cmd->input.empty() ? cmd->input : cmd->output) = *a;
 		}
 		else if ((a->size() == 3) && ((*a)[1] == 'W') && ((*a)[2] >= '1') && ((*a)[2] <= '3')) {
 			cmd->level = (u32)((*a)[2] - '0');
@@ -77,6 +84,9 @@ static bool ParseArgs(const std::vector<std::string> *args, CCOMMAND *cmd, std::
 		}
 		else if (*a == "-x") {
 			cmd->config.nearDefault = true;
+		}
+		else if (*a == "-O") {
+			cmd->config.optimize |= COPT_REGISTER;
 		}
 		else if (*a == "-T") {
 			cmd->tree = true;
@@ -106,13 +116,39 @@ static bool ParseArgs(const std::vector<std::string> *args, CCOMMAND *cmd, std::
 //--------------------------------------------------------------------------------------------------
 static void PrintUsage(FILE *out)
 {
-	fprintf(out, "Usage: huzc [options] file\n");
+	fprintf(out, "Usage: huzc [options] file [output file]\n");
 	fprintf(out, "\t-W1..-W3\twarning level\n");
 	fprintf(out, "\t-w\t\tno warning\n");
 	fprintf(out, "\t-u\t\tchar is unsigned\n");
 	fprintf(out, "\t-x\t\tglobal variables are near\n");
+	fprintf(out, "\t-O\t\toptimize\n");
 	fprintf(out, "\t-T\t\tprint syntax tree\n");
 	fprintf(out, "\t-v\t\tversion\n");
+}
+//--------------------------------------------------------------------------------------------------
+// WriteFile
+// Desc		: 結果を書く
+// Param	: 場所。空なら標準出力
+//			: 中身
+//			: 標準出力
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+static bool WriteFile(const std::string *path, const std::string *data, FILE *out)
+{
+	if (path->empty()) {
+#ifdef _WIN32
+		// 改行が CR LF に変わらないようにする 
+		fflush(out);
+		_setmode(_fileno(out), _O_BINARY);
+#endif
+		return (fwrite(data->data(), 1, data->size(), out) == data->size());
+	}
+	FILE *fp = fopen(path->c_str(), "wb");
+	bool ok = (fp != nullptr) && (fwrite(data->data(), 1, data->size(), fp) == data->size());
+	if (fp != nullptr) {
+		ok = (fclose(fp) == 0) && ok;
+	}
+	return (ok);
 }
 //--------------------------------------------------------------------------------------------------
 // run
@@ -149,17 +185,32 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 	unit.files.push_back(cmd.input);
 	messages.setLevel(cmd.level);
 	Parser parser(&unit, &messages);
+	std::string text;
 	bool ok = parser.run(&source, &cmd.config);
+	if (ok && cmd.tree) {
+		text = dumpUnit(&unit);
+	}
+	else if (ok) {
+		Emitter emitter(&unit, &messages);
+		ok = emitter.run(&text);
+	}
 	const std::vector<CMESSAGE> *list = messages.messages();
 	for (size_t i = 0; i < list->size(); i++) {
 		const CMESSAGE *m = &(*list)[i];
 		fprintf(errOut, "\"%s\", line %u: %s %u: %s\n", m->file.c_str(), (unsigned)m->line, m->warning ? "warning" : "error", (unsigned)m->number, m->text.c_str());
 	}
-	if (cmd.tree && ok) {
-		std::string text = dumpUnit(&unit);
-		fwrite(text.data(), 1, text.size(), out);
+	if (!ok) {
+		return (1);
 	}
-	return (ok ? 0 : 1);
+	if (cmd.output == cmd.input) {
+		fprintf(errOut, "huzc: output file is the source file (%s)\n", cmd.output.c_str());
+		return (1);
+	}
+	if (!WriteFile(&cmd.output, &text, out)) {
+		fprintf(errOut, "huzc: file can't create (%s)\n", cmd.output.c_str());
+		return (1);
+	}
+	return (0);
 }
 
 }	// c

@@ -62,8 +62,9 @@ const Assembler::DIRECTIVE Assembler::Directives[] = {
 	{ "extern",		&Assembler::DirSymbols,		ASDECL_EXTERN },
 	{ "nextrn",		&Assembler::DirSymbols,		ASDECL_EXTERN },
 	{ "nextern",	&Assembler::DirSymbols,		ASDECL_EXTERN },
-	{ "zextrn",		&Assembler::DirZextern,		0 },
-	{ "zextern",	&Assembler::DirZextern,		0 },
+	{ "zextrn",		&Assembler::DirZextern,		ASDECL_EXTERN },
+	{ "zextern",	&Assembler::DirZextern,		ASDECL_EXTERN },
+	{ "zglobl",		&Assembler::DirZextern,		ASDECL_GLOBL },
 	{ "allpub",		&Assembler::DirAllpub,		0 },
 	{ "db",			&Assembler::DirData,		1 },
 	{ "byte",		&Assembler::DirData,		1 },
@@ -1034,19 +1035,18 @@ bool Assembler::DirSymbols(ASCURSOR *cur, u32 arg)
 // Desc		: .zextrn、.zextern [レジスタ] シンボル[,シンボル]...。レジスタからの差が16ビットに収まるシンボル。
 //			: レジスタを省略したら zero
 // Param	: 位置
-//			: （使わない）
+//			: 宣言の種類。zglobl は ASDECL_GLOBL
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
 bool Assembler::DirZextern(ASCURSOR *cur, u32 arg)
 {
-	(void)arg;
 	mFixed = true;
 	u32 reg = 0;
 	if (acceptChar(cur, '[') && (!ReadRegister(cur, &reg) || !acceptChar(cur, ']'))) {
 		return (Fail("illegal operand"));
 	}
 	size_t start = cur->pos;
-	if (!DirSymbols(cur, ASDECL_EXTERN)) {
+	if (!DirSymbols(cur, arg)) {
 		return (false);
 	}
 	cur->pos = start;
