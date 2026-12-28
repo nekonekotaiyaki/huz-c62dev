@@ -47,6 +47,7 @@ struct CCCOMMAND {
 	bool		verbose;
 	bool		help;
 	bool		debug;		// -g
+	bool		noWarning;	// -w
 };
 
 struct CCCONTEXT {
@@ -217,6 +218,7 @@ static bool ParseOption(const ARGS *args, size_t *index, CCCOMMAND *cmd, std::st
 	for (size_t i = 0; i < sizeof(Compiler) / sizeof(Compiler[0]); i++) {
 		if (a == Compiler[i]) {
 			cmd->cArgs.push_back(a);
+			cmd->noWarning = cmd->noWarning || (a == "-w");
 			return (true);
 		}
 	}
@@ -295,6 +297,7 @@ static bool ParseArgs(const ARGS *args, CCCOMMAND *cmd, std::string *err)
 	cmd->verbose = false;
 	cmd->help = args->empty();
 	cmd->debug = false;
+	cmd->noWarning = false;
 	size_t sources = 0;
 	for (size_t i = 0; i < all.size(); i++) {
 		if ((all[i].size() >= 2) && (all[i][0] == '-')) {
@@ -556,6 +559,26 @@ static bool FindLibrary(const std::string *name, std::string *path)
 	return (false);
 }
 //--------------------------------------------------------------------------------------------------
+// CheckStartup
+// Desc		: 起動コードを忘れていそうなら、警告を出す
+// Param	: 状態
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void CheckStartup(const CCCONTEXT *ctx)
+{
+	const CCCOMMAND *cmd = ctx->cmd;
+	if (cmd->noWarning || (Extension(&cmd->files[0]) != "c")) {
+		return;
+	}
+	for (size_t i = 0; i < cmd->linkArgs.size(); i++) {
+		// 起動コードが、-LK のほうに書いてあるかもしれない 
+		if ((cmd->linkArgs[i][0] == '@') || (Extension(&cmd->linkArgs[i]) == "o")) {
+			return;
+		}
+	}
+	fprintf(ctx->errOut, "huzcc: warning: no startup code before %s (write _startup.o and _stack.o first)\n", cmd->files[0].c_str());
+}
+//--------------------------------------------------------------------------------------------------
 // Link
 // Desc		: リンクする
 // Param	: 状態
@@ -627,6 +650,7 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 		objects.push_back(object);
 	}
 	if (ok && (cmd.goal == CCGOAL_LINK)) {
+		CheckStartup(&ctx);
 		ok = Link(&ctx, &objects);
 	}
 	return (ok ? 0 : 1);
