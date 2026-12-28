@@ -14,9 +14,9 @@
    - `huzcc` はドライバ、`huzcp` はプリプロセッサ、`huzc` は `fxc0` と `fxc1` を1つにしたもの（実機の中間形式を再現しなくて済む）
    - `huzas` と `huzcp` は実装済み。`huzc` を作っているところ。その次が `huzcc`
      1. 字句、構文、型の検査 … 実装済み
-     2. コードの生成（最適化なし）。ROM とサンプルが、DOSBox なしで動くところまで。`stdarg.h` も付ける
-     3. fxcc の拡張の残り（`#pragma seg`、`-C`、`-V`、`-y`、`-z` など）
-     4. 最適化（`-O`、`-O2`、`#pragma optimize`）
+     2. コードの生成 … 実装済み。ROM と、CUBE、ROLLOUT が、DOSBox なしでできて、動く
+     3. fxcc のオプションの残り（`-C`、`-V`、`-q`、`-r`、`-y`、`-i`、`-z`）
+     4. 最適化（`-O2`、`#pragma optimize`。`-O` は、変数をレジスタに置くところまで実装済み）
      5. デバッグ情報（`-g`）。`huzas` と `huzlk` の対応と一緒に
    - 標準 C ライブラリは作らない。`...` を正しく扱うので、`pio_putchar` と `pio_putstr` で `printf` に当たるものを自作できる
    - 文字コード: ソースは UTF-8、実行時は Shift-JIS（フォントと `font_adrs` が Shift-JIS のため）。変換は、文字列リテラルを

@@ -14,7 +14,7 @@
 // 【対応するもの】
 //   命令: V810 の機械語命令すべて（optable.h）と、命令の展開（FXAS.TXT の第6章。assembler_inst.cpp）
 //   疑似命令（先頭の . は省略できる）:
-//     .seg .defseg .text .data .bss .align .globl .public .entry .extrn .extern .nextrn .nextern .zextrn .zextern
+//     .seg .defseg .text .data .bss .align .globl .public .entry .extrn .extern .nextrn .nextern .zextrn .zextern .zglobl
 //     .allpub .equ .set = .end
 //     .db .byte .dh .hword .dw .word .ds .space .str .ascii .strz .lcomm .file .fail
 //     .include .binclude .binload .macro .endm .local .exitm .rept

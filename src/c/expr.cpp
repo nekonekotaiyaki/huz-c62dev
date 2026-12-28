@@ -324,7 +324,9 @@ NODE *ExprBuilder::Cast(const CTYPE *type, NODE *x)
 //--------------------------------------------------------------------------------------------------
 NODE *ExprBuilder::Promote(NODE *x)
 {
-	return ((isInteger(x->type) && (sizeOf(x->type) < 4)) ? Cast(Basic(CTYPE_INT), x) : x);
+	// 32ビットより短いビットフィールドも、unsigned でも int になる 
+	bool isShortField = (x->op == CNODE_MEMBER) && (x->bitWidth != 0) && (x->bitWidth < 32);
+	return ((isInteger(x->type) && ((sizeOf(x->type) < 4) || isShortField)) ? Cast(Basic(CTYPE_INT), x) : x);
 }
 //--------------------------------------------------------------------------------------------------
 // CommonType
@@ -333,8 +335,10 @@ NODE *ExprBuilder::Promote(NODE *x)
 //			: 右
 // Return	: 型
 //--------------------------------------------------------------------------------------------------
-const CTYPE *ExprBuilder::CommonType(const NODE *left, const NODE *right) const
+const CTYPE *ExprBuilder::CommonType(NODE *left, NODE *right)
 {
+	left = Promote(left);
+	right = Promote(right);
 	if ((left->type->kind == CTYPE_FLOAT) || (right->type->kind == CTYPE_FLOAT)) {
 		return (Basic(CTYPE_FLOAT));
 	}

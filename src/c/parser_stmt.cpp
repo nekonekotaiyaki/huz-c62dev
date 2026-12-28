@@ -45,28 +45,27 @@ STMT *Parser::ParseBlock(bool function)
 	Expect("{");
 	OpenScope();
 	block->maskRegs = mMaskRegs;
-	while (!mPanic && IsDeclaration()) {
-		ParseLocal(block);
-		mMaskRegs = block->maskRegs;
-		if (mPanic) {
-			Recover(true);
-		}
-	}
+	bool top = !mPanic;
 	while (!Is("}") && (Token()->kind != CTOK_END)) {
-		size_t top = mPos;
+		size_t start = mPos;
 		if (IsDeclaration()) {
-			// C90 では、宣言は、ブロックの先頭だけ。エラーにして、宣言としては読む 
-			std::string text = "declaration after statement";
-			Error(CERR_SYNTAX, &text);
-			ParseLocal(block);
+			if (!top && (Is("regmsk") || Is("regsave"))) {
+				// ブロックの全体に効くので、先頭にしか書けない 
+				SyntaxError();
+			}
+			else {
+				ParseLocal(block);
+				mMaskRegs = block->maskRegs;
+			}
 		}
 		else {
+			top = false;
 			block->children.push_back(ParseStatement());
 		}
 		if (mPanic) {
 			Recover(true);
 		}
-		if (mPos == top) {
+		if (mPos == start) {
 			Advance();
 		}
 	}
@@ -228,18 +227,27 @@ STMT *Parser::ParseIf()
 // ParseFor
 // Desc		: for を読む
 // Param	: なし
-// Return	: 文
+// Return	: 文。( ) の中に宣言があれば、宣言と for を入れたブロック
 //--------------------------------------------------------------------------------------------------
 STMT *Parser::ParseFor()
 {
 	STMT *s = NewStmt(CSTMT_FOR);
+	STMT *block = nullptr;
 	Advance();
 	Expect("(");
-	if (!mPanic && !Is(";")) {
-		s->init = mExpr.value(ParseExpression());
+	if (!mPanic && IsDeclaration() && !Is("regmsk") && !Is("regsave")) {
+		block = NewStmt(CSTMT_BLOCK);
+		block->maskRegs = mMaskRegs;
+		OpenScope();
+		ParseLocal(block);
 	}
-	if (!mPanic) {
-		Expect(";");
+	else {
+		if (!mPanic && !Is(";")) {
+			s->init = mExpr.value(ParseExpression());
+		}
+		if (!mPanic) {
+			Expect(";");
+		}
 	}
 	if (!mPanic && !Is(";")) {
 		s->expr = mExpr.condition(ParseExpression());
@@ -254,6 +262,11 @@ STMT *Parser::ParseFor()
 		Expect(")");
 	}
 	s->body = ParseBody(true);
+	if (block != nullptr) {
+		CloseScope();
+		block->children.push_back(s);
+		return (block);
+	}
 	return (s);
 }
 //--------------------------------------------------------------------------------------------------

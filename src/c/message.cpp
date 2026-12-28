@@ -85,6 +85,8 @@ static const MESSAGETEXT ErrorTexts[] = {
 	{ CERR_DIVIDE,				"division by zero in a constant expression" },
 	{ CERR_TOO_DEEP,			"nested too deeply" },
 	{ CERR_ENCODING,			"character is not in Shift-JIS" },
+	{ CERR_REGISTERS,			"not enough registers" },
+	{ CERR_RESERVED,			"name is reserved by the assembler" },
 };
 
 static const MESSAGETEXT WarningTexts[] = {

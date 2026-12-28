@@ -87,7 +87,9 @@ enum CErrorNumber {
 	CERR_END_OF_FILE = 103,		// fxcc では、Fatal の3
 	CERR_DIVIDE = 110,			// 定数の、0 での割り算（fxcc は止まる）
 	CERR_TOO_DEEP = 111,		// 入れ子が深すぎる
-	CERR_ENCODING = 112			// Shift-JIS にない文字
+	CERR_ENCODING = 112,		// Shift-JIS にない文字
+	CERR_REGISTERS = 105,		// 使えるレジスタが足りない。fxcc では、Fatal の5
+	CERR_RESERVED = 113			// アセンブラの演算子やレジスタと、同じ名前
 };
 
 enum CWarningNumber {

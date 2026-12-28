@@ -149,5 +149,23 @@ target_link_libraries(test_c PRIVATE
 
 add_test(NAME test_c COMMAND test_c)
 
+# C コンパイラで作ったものを、実行する
+add_executable(test_gen
+	c/test_gen.cpp
+)
+
+target_link_libraries(test_gen PRIVATE
+	c62dev_c
+	c62dev_cp
+	c62dev_as
+	c62dev_lk
+)
+
+target_compile_definitions(test_gen PRIVATE
+	C62DEV_INCLUDE_DIR="${CMAKE_SOURCE_DIR}/include"
+)
+
+add_test(NAME test_gen COMMAND test_gen)
+
 # tools/test.sh が、このターゲットだけをビルドする。テストを足したら、ここに加える
-add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp test_c)
+add_custom_target(c62dev_tests DEPENDS test_hufile test_hulib test_linker test_outfmt test_mapfile test_cmdline test_lkrun test_db test_huzlink test_as test_aslk test_lbrun test_cp test_c test_gen)
