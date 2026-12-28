@@ -117,7 +117,7 @@ static std::string Run(const std::string &line)
 //--------------------------------------------------------------------------------------------------
 static void TestSteps(void)
 {
-	CHECK_STR(Run("-v|t_cc_a.c"), "0\nhuzcp t_cc_a.c $t_cc_a.p\nhuzc $t_cc_a.p $t_cc_a.s\nhuzas -u -z -o t_cc_a.o $t_cc_a.s\nhuzlk -o a.ex t_cc_a.o\n");
+	CHECK_STR(Run("-v|-w|t_cc_a.c"), "0\nhuzcp t_cc_a.c $t_cc_a.p\nhuzc -w $t_cc_a.p $t_cc_a.s\nhuzas -u -z -o t_cc_a.o $t_cc_a.s\nhuzlk -o a.ex t_cc_a.o\n");
 	CHECK(Exists("a.ex"));
 	CHECK(Exists("t_cc_a.o"));
 	CHECK_STR(Run("-v|-c|-O2|-q|-W3|-DA=1|-UB|-Iinc|-I|inc2|t_cc_a.c"),
@@ -162,12 +162,33 @@ static void TestGoals(void)
 static void TestLibrary(void)
 {
 	SetEnv("VLIB", "nofolder;.");
-	CHECK_STR(Run("t_cc_a.c|-lt_cc_none"), "1\nhuzcc: library not found (t_cc_none.a)\n");
+	CHECK_STR(Run("-w|t_cc_a.c|-lt_cc_none"), "1\nhuzcc: library not found (t_cc_none.a)\n");
 	WriteText("t_cc_lib.a", "x");
 	// 見つかって、huzlk まで渡る（中身は、正しくない） 
 	CHECK(Run("-v|t_cc_a.c|-lt_cc_lib").find("huzlk -o a.ex t_cc_a.o ./t_cc_lib.a\n") != std::string::npos);
 	remove("t_cc_lib.a");
 	remove("t_cc_a.o");
+}
+//--------------------------------------------------------------------------------------------------
+// TestStartup
+// Desc		: 起動コードを忘れたときの警告。リンクするときだけ
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void TestStartup(void)
+{
+	const std::string warning = "huzcc: warning: no startup code before t_cc_a.c (write _startup.o and _stack.o first)\n";
+	CHECK_STR(Run("t_cc_a.c"), "0\n" + warning);
+	CHECK_STR(Run("t_cc_a.c|t_cc_b.s"), "0\n" + warning);
+	CHECK_STR(Run("-w|t_cc_a.c"), "0\n");
+	CHECK_STR(Run("-c|t_cc_a.c"), "0\n");
+	CHECK_STR(Run("t_cc_b.s|t_cc_a.c"), "0\n");
+	CHECK_STR(Run("t_cc_b.o|t_cc_a.c"), "0\n");
+	WriteText("t_cc_opt.txt", "t_cc_b.o");
+	CHECK_STR(Run("-LK@t_cc_opt.txt|t_cc_a.c") + Run("-LKt_cc_b.o|t_cc_a.c"), "0\n0\n");
+	CHECK(Exists("a.ex"));
+	CHECK(Exists("t_cc_a.o"));
+	CHECK(Exists("t_cc_b.o"));
 }
 //--------------------------------------------------------------------------------------------------
 // TestErrors
@@ -208,6 +229,7 @@ int main()
 	TestSteps();
 	TestGoals();
 	TestLibrary();
+	TestStartup();
 	TestErrors();
 	static const char *const Files[] = { "t_cc_a.c", "t_cc_b.s", "t_cc_e.c", "t_cc_f.c", "t_cc_opt.txt", "t_cc_opt2.txt", "t_cc_out.txt", "t_cc_err.txt" };
 	for (size_t i = 0; i < sizeof(Files) / sizeof(Files[0]); i++) {
