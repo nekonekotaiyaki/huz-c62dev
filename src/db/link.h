@@ -23,6 +23,10 @@ public:
 	// 届いたバイト数を返す。0 は時間切れ、-1 は通信路が切れた
 	virtual s32 recv(u8 *data, u32 size, u32 timeout) = 0;
 
+	// 次に送るもので、プログラムが動き始めることを知らせる。止まるまでの間、バックアップメモリの読み書きは、相手（huz）が答える。
+	// 成功なら true
+	virtual bool startProgram() = 0;
+
 	// ボード上のプログラムを止める（NMI）。成功なら true
 	virtual bool breakProgram() = 0;
 
