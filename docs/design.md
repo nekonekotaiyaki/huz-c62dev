@@ -128,4 +128,9 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
 - `ccrun.*` だけ。huzcp、huzc、huzas、huzlk の `run()` を、同じプログラムの中で順に呼ぶ。ほかの `.exe` を探さないので、置き場所を選ばない
 - オプションは fxcc と同じ。違うところは、`ccrun.h` の冒頭
 - 途中のファイルは、環境変数 `TEMP` のフォルダーに作って、終わったら消す。`.o` は、今のフォルダーに残る
-- `_startup.o` と `_stack.o` は、自動ではリンクしない（fxcc と同じ）
+- `huzcc game.c` だけで、起動コード（`_startup.o`、`_stack.o`）が付く。fxcc にはない動き。条件は、`ccrun.h` の冒頭
+
+## 配ったフォルダー（src/lib/toolhome）
+- 環境変数なしで使えるように、`huzcp` と `huzcc` は、自分の実行ファイルの場所から数えて、`../include` と `../lib` も探す。
+  順番は最後なので、`-I`、`VINCLUDE`、`VLIB` で指定したものが先
+- 起動コード、ライブラリ、ヘッダーは、huz-c62sdk で作る

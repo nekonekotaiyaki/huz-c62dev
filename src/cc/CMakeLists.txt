@@ -16,6 +16,7 @@ target_link_libraries(c62dev_cc PUBLIC
 	c62dev_c
 	c62dev_as
 	c62dev_lkcli
+	c62dev_toolhome
 )
 
 target_compile_definitions(c62dev_cc PRIVATE

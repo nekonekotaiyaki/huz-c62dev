@@ -11,8 +11,8 @@
 // 【はじめから定義してあるマクロ】
 //   __FILE__ __LINE__ __DATE__ __TIME__ __STDC__（1） __FXCC__（1。当時のソースの #ifdef のため） __HUZCC__（1） __VERSION__
 // 【#include の探し方】
-//   "名前": 今のファイルのフォルダー、今のフォルダー、-I の順、環境変数 VINCLUDE（; で区切る）
-//   <名前>: -I の順、環境変数 VINCLUDE
+//   "名前": 今のファイルのフォルダー、今のフォルダー、-I の順、環境変数 VINCLUDE（; で区切る）、配ったフォルダーの include
+//   <名前>: -I の順、環境変数 VINCLUDE、配ったフォルダーの include
 // 【出力】
 //   ファイルと行が変わるところに、# 行番号 "ファイル名" を出す。空行は、8行までなら、そのまま出す
 // 【fxcp に合わせたもの】
@@ -51,7 +51,7 @@ struct CPDEFINE {
 };
 
 struct CPCONFIG {
-	std::vector<std::string>	paths;		// -I と、VINCLUDE。探す順
+	std::vector<std::string>	paths;		// -I と、VINCLUDE と、配ったフォルダーの include。探す順
 	std::vector<CPDEFINE>		defines;	// 書いた順
 	bool		noMarker;		// -P。# 行番号 を出さない
 	std::string	date;			// __DATE__（"Dec 27 2026" の形。引用符はなし）

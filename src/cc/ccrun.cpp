@@ -13,6 +13,7 @@
 #include "as/asrun.h"
 #include "c/crun.h"
 #include "cp/cprun.h"
+#include "lib/toolhome/toolhome.h"
 #include "lk/lkrun.h"
 #include "version.h"
 
@@ -346,7 +347,7 @@ static void PrintUsage(FILE *out)
 		"	-Dname[=value]	define macro",
 		"	-Uname		undefine macro",
 		"	-Ipath		include path",
-		"	-lname		link name.a (VLIB)",
+		"	-lname		link name.a (VLIB, ../lib)",
 		"	-Xaddress	program address (hex, default 8000)",
 		"	-O -O2		optimize",
 		"	-q		merge same strings",
@@ -541,7 +542,7 @@ static bool Build(const CCCONTEXT *ctx, const std::string *file, std::string *ob
 static bool FindLibrary(const std::string *name, std::string *path)
 {
 	const char *value = getenv("VLIB");
-	std::string folders = std::string((value == nullptr) ? "." : value) + ";";
+	std::string folders = std::string((value == nullptr) ? "." : value) + ";" + toolhome::folder("lib") + ";";
 	size_t top = 0;
 	for (size_t end = folders.find(';'); end != std::string::npos; end = folders.find(';', top)) {
 		std::string folder = folders.substr(top, end - top);
@@ -559,15 +560,46 @@ static bool FindLibrary(const std::string *name, std::string *path)
 	return (false);
 }
 //--------------------------------------------------------------------------------------------------
-// CheckStartup
-// Desc		: 起動コードを忘れていそうなら、警告を出す
+// FileName
+// Desc		: フォルダーを取った名前（小文字）
+// Param	: 場所
+// Return	: 名前
+//--------------------------------------------------------------------------------------------------
+static std::string FileName(const std::string *path)
+{
+	size_t top = path->find_last_of("/\\:");
+	std::string name = (top == std::string::npos) ? *path : path->substr(top + 1);
+	for (size_t i = 0; i < name.size(); i++) {
+		name[i] = (char)tolower((u8)name[i]);
+	}
+	return (name);
+}
+//--------------------------------------------------------------------------------------------------
+// FileExists
+// Desc		: ファイルがあるか
+// Param	: 場所
+// Return	: あれば true
+//--------------------------------------------------------------------------------------------------
+static bool FileExists(const std::string *path)
+{
+	FILE *fp = fopen(path->c_str(), "rb");
+	if (fp == nullptr) {
+		return (false);
+	}
+	fclose(fp);
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// AddStartup
+// Desc		: 起動コードが書いていなければ、配ったフォルダーのものを、先頭に付ける。なければ、警告を出す
 // Param	: 状態
+//			: .o と .a
 // Return	: なし
 //--------------------------------------------------------------------------------------------------
-static void CheckStartup(const CCCONTEXT *ctx)
+static void AddStartup(const CCCONTEXT *ctx, ARGS *objects)
 {
 	const CCCOMMAND *cmd = ctx->cmd;
-	if (cmd->noWarning || (Extension(&cmd->files[0]) != "c")) {
+	if (Extension(&cmd->files[0]) != "c") {
 		return;
 	}
 	for (size_t i = 0; i < cmd->linkArgs.size(); i++) {
@@ -576,7 +608,26 @@ static void CheckStartup(const CCCONTEXT *ctx)
 			return;
 		}
 	}
-	fprintf(ctx->errOut, "huzcc: warning: no startup code before %s (write _startup.o and _stack.o first)\n", cmd->files[0].c_str());
+	bool hasStartup = false;	// 書いてあるが、最初ではない
+	bool hasStack = false;
+	for (size_t i = 0; i < objects->size(); i++) {
+		std::string name = FileName(&(*objects)[i]);
+		hasStartup = hasStartup || (name == "_startup.o");
+		hasStack = hasStack || (name == "_stack.o");
+	}
+	std::string lib = toolhome::folder("lib");
+	std::string startup = lib + "/_startup.o";
+	std::string stack = lib + "/_stack.o";
+	if (!hasStartup && !lib.empty() && FileExists(&startup) && (hasStack || FileExists(&stack))) {
+		if (!hasStack) {
+			objects->insert(objects->begin(), stack);
+		}
+		objects->insert(objects->begin(), startup);
+		return;
+	}
+	if (!cmd->noWarning) {
+		fprintf(ctx->errOut, "huzcc: warning: no startup code before %s (write _startup.o and _stack.o first)\n", cmd->files[0].c_str());
+	}
 }
 //--------------------------------------------------------------------------------------------------
 // Link
@@ -650,7 +701,7 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 		objects.push_back(object);
 	}
 	if (ok && (cmd.goal == CCGOAL_LINK)) {
-		CheckStartup(&ctx);
+		AddStartup(&ctx, &objects);
 		ok = Link(&ctx, &objects);
 	}
 	return (ok ? 0 : 1);
