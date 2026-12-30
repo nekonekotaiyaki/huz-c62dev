@@ -19,6 +19,7 @@ target_include_directories(c62dev_cp PUBLIC
 
 target_link_libraries(c62dev_cp PUBLIC
 	c62dev_sjis
+	c62dev_toolhome
 )
 
 target_compile_definitions(c62dev_cp PRIVATE

@@ -9,6 +9,17 @@
 #include <string>
 #include <vector>
 #include "cc/ccrun.h"
+#include "lib/toolhome/toolhome.h"
+#ifdef _WIN32
+#include <direct.h>
+#define	MAKE_DIR(path)		_mkdir(path)
+#define	REMOVE_DIR(path)	_rmdir(path)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define	MAKE_DIR(path)		mkdir(path, 0755)
+#define	REMOVE_DIR(path)	rmdir(path)
+#endif
 
 using namespace c62dev;
 
@@ -191,6 +202,60 @@ static void TestStartup(void)
 	CHECK(Exists("t_cc_b.o"));
 }
 //--------------------------------------------------------------------------------------------------
+// TestHome
+// Desc		: 配ったフォルダーの include と lib を使う
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void TestHome(void)
+{
+	MAKE_DIR("t_cc_home");
+	MAKE_DIR("t_cc_home/include");
+	MAKE_DIR("t_cc_home/lib");
+	toolhome::set("t_cc_home");
+	WriteText("t_cc_home/include/t_cc_h.h", "#define VALUE 5\n");
+	WriteText("t_cc_e.c", "#include <t_cc_h.h>\nint main(void) { return VALUE; }\n");
+	CHECK(Run("-E|t_cc_e.c").find("return 5;") != std::string::npos);
+
+	// 起動コードが lib にないか、そろっていないとき 
+	const std::string warning = "huzcc: warning: no startup code before t_cc_a.c (write _startup.o and _stack.o first)\n";
+	CHECK_STR(Run("t_cc_a.c"), "0\n" + warning);
+	CHECK_STR(Run("-c|-ot_cc_home/lib/_startup.o|t_cc_b.s"), "0\n");
+	CHECK_STR(Run("t_cc_a.c"), "0\n" + warning);
+	WriteText("t_cc_f.c", "int stack;\n");
+	CHECK_STR(Run("-c|-ot_cc_home/lib/_stack.o|t_cc_f.c"), "0\n");
+
+	// 付ける 
+	const std::string start = "huzlk -o a.ex t_cc_home/lib/_startup.o ";
+	const std::string both = start + "t_cc_home/lib/_stack.o ";
+	CHECK(Run("-v|t_cc_a.c").find(both + "t_cc_a.o\n") != std::string::npos);
+	CHECK(Run("-v|-w|t_cc_a.c").find(both + "t_cc_a.o\n") != std::string::npos);
+	CHECK(Run("-v|-c|t_cc_a.c").find("_startup.o") == std::string::npos);
+
+	// 自分で書いたときは、付けない。スタックだけなら、起動コードだけを付ける 
+	CHECK_STR(Run("-c|t_cc_b.s"), "0\n");
+	CHECK(Run("-v|t_cc_b.o|t_cc_a.c").find("huzlk -o a.ex t_cc_b.o t_cc_a.o\n") != std::string::npos);
+	CHECK(Run("-v|-LKt_cc_b.o|t_cc_a.c").find("_startup.o") == std::string::npos);
+	CHECK(Run("-v|t_cc_a.c|t_cc_home/lib/_stack.o").find(start + "t_cc_a.o t_cc_home/lib/_stack.o\n") != std::string::npos);
+	CHECK(Run("-v|t_cc_a.c|t_cc_home/lib/_startup.o").find(warning) != std::string::npos);
+
+	// ライブラリは、VLIB が先 
+	WriteText("t_cc_home/lib/t_cc_lib.a", "x");
+	CHECK(Run("-v|t_cc_b.o|t_cc_a.c|-lt_cc_lib").find("t_cc_a.o t_cc_home/lib/t_cc_lib.a\n") != std::string::npos);
+	WriteText("t_cc_lib.a", "x");
+	CHECK(Run("-v|t_cc_b.o|t_cc_a.c|-lt_cc_lib").find("t_cc_a.o ./t_cc_lib.a\n") != std::string::npos);
+
+	toolhome::set(nullptr);
+	static const char *const Files[] = { "t_cc_lib.a", "a.ex", "t_cc_a.o", "t_cc_b.o", "t_cc_home/lib/t_cc_lib.a", "t_cc_home/lib/_startup.o",
+		"t_cc_home/lib/_stack.o", "t_cc_home/include/t_cc_h.h" };
+	for (size_t i = 0; i < sizeof(Files) / sizeof(Files[0]); i++) {
+		CHECK(Exists(Files[i]));
+	}
+	REMOVE_DIR("t_cc_home/lib");
+	REMOVE_DIR("t_cc_home/include");
+	REMOVE_DIR("t_cc_home");
+}
+//--------------------------------------------------------------------------------------------------
 // TestErrors
 // Desc		: 間違った使い方と、ソースの間違い
 // Param	: なし
@@ -230,6 +295,7 @@ int main()
 	TestGoals();
 	TestLibrary();
 	TestStartup();
+	TestHome();
 	TestErrors();
 	static const char *const Files[] = { "t_cc_a.c", "t_cc_b.s", "t_cc_e.c", "t_cc_f.c", "t_cc_opt.txt", "t_cc_opt2.txt", "t_cc_out.txt", "t_cc_err.txt" };
 	for (size_t i = 0; i < sizeof(Files) / sizeof(Files[0]); i++) {

@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <io.h>
 #endif
+#include "lib/toolhome/toolhome.h"
 #include "preproc.h"
 #include "version.h"
 
@@ -218,6 +219,10 @@ int run(const std::vector<std::string> *args, FILE *out, FILE *errOut)
 	const char *env = getenv("VINCLUDE");
 	if (env != nullptr) {
 		AddPaths(env, &cmd.config.paths);
+	}
+	std::string include = toolhome::folder("include");
+	if (!include.empty()) {
+		cmd.config.paths.push_back(include);
 	}
 	cmd.config.readFile = ReadFile;
 	cmd.config.version = std::to_string(HUZCP_VERSION_MAJOR) + "." + std::to_string(HUZCP_VERSION_MINOR);
