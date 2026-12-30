@@ -251,7 +251,13 @@ bool Target::run(u32 address)
 //--------------------------------------------------------------------------------------------------
 bool Target::resume()
 {
-	if (!stop() || !SendCommand(CMD_GO)) {
+	if (!stop()) {
+		return (false);
+	}
+	if (!mLink->startProgram()) {
+		return (Fail("connection closed"));
+	}
+	if (!SendCommand(CMD_GO)) {
 		return (false);
 	}
 	mStopped = false;

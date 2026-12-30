@@ -49,7 +49,7 @@ static void FakeHuz(OSSOCKET listener)
 	OSSOCKET s = ::accept(listener, nullptr, nullptr);
 	int on = 1;
 	setsockopt(s, IPPROTO_TCP, TCP_NODELAY, (const char *)&on, sizeof(on));
-	SendSlow(s, "\x00\x07\x00\x00\x00HUZDBG\x01", 12);
+	SendSlow(s, "\x00\x07\x00\x00\x00HUZDBG\x02", 12);
 	char type;
 	while (::recv(s, &type, 1, 0) == 1) {
 		char rest[4];

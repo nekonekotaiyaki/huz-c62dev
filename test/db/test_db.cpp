@@ -32,6 +32,7 @@ public:
 		closed = false;
 		early = 0;
 		breaks = 0;
+		starts = 0;
 		resets = 0;
 		stopAfter = -1;
 		stopStatus = 0;
@@ -70,6 +71,14 @@ public:
 		}
 		return ((s32)n);
 	}
+	bool startProgram() override
+	{
+		// 実行の命令より先に知らせること
+		if (stopped) {
+			starts++;
+		}
+		return (!closed);
+	}
 	bool breakProgram() override
 	{
 		breaks++;
@@ -107,6 +116,7 @@ public:
 	bool	closed;
 	int		early;
 	int		breaks;
+	int		starts;
 	int		resets;
 	int		stopAfter;		// recv をこの回数だけ呼んだら、自分で止まる
 	u8		stopStatus;
@@ -649,7 +659,9 @@ static void testRequest(void)
 	CHECK(Run(&b, &t, "g") == u8"日\xEF\xBF\xBD\nkey break\npc  = 00008000\n");
 
 	// 止めるときに、先に来ていたリクエスト
+	int starts = b.starts;
 	CHECK(t.resume());
+	CHECK_EQ(b.starts, starts + 1);
 	b.request({ 0x81, 'A' });
 	CHECK(Run(&b, &t, "d 0 l1").find("00000000 : ") == 0);
 	CHECK(t.isStopped());

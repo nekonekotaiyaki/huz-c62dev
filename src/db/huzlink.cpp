@@ -37,8 +37,9 @@ typedef int		OSSOCKET;
 #define	MSG_DATA		(0x01)
 #define	MSG_BREAK		(0x02)
 #define	MSG_RESET		(0x03)
+#define	MSG_RUN			(0x04)
 #define	HELLO_TEXT		"HUZDBG"
-#define	HELLO_VERSION	(1)
+#define	HELLO_VERSION	(2)
 #define	REPLY_TIMEOUT	(3000)		// 名乗り、リセットの完了を待つ時間（ミリ秒）
 #define	WAIT_STEP		(100)
 
@@ -115,7 +116,7 @@ bool HuzLink::open(u32 port, std::string *err)
 	s64 limit = GetTime() + REPLY_TIMEOUT;
 	while (!mHello && (GetTime() < limit)) {
 		if (Receive(WAIT_STEP) < 0) {
-			*err = "connection closed (huz is used by another debugger, or not a huz port)";
+			*err = "connection closed (huz is used by another debugger, not a huz port, or huz and huzdb are different versions)";
 			close();
 			return (false);
 		}
@@ -206,6 +207,16 @@ s32 HuzLink::recv(u8 *data, u32 size, u32 timeout)
 		mData.pop_front();
 	}
 	return ((s32)n);
+}
+//--------------------------------------------------------------------------------------------------
+// startProgram
+// Desc		: 次に送るもので、プログラムが動き始めることを知らせる
+// Param	: なし
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool HuzLink::startProgram()
+{
+	return (SendPacket(MSG_RUN, nullptr, 0));
 }
 //--------------------------------------------------------------------------------------------------
 // breakProgram
