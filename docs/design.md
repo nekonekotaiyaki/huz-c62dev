@@ -122,7 +122,7 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
   - 呼ぶ側と呼ばれる側の片方を fxcc、片方を huzc にした組み合わせ60組
   - ROM と CUBE と ROLLOUT を huzc で作って、エミュレータで動かし、元の `.EX` と画面を比べた（すべて同じ）
 - `test/c/test_gen.cpp` は、小さな V810 を持っていて、C のソースから実行までを通す
-- `include/stdarg.h` は、huzc 用。`...` の引数を取り出すマクロ
+- `include/stdarg.h` は、huzc 用。`...` の引数を取り出すマクロ。ゲームに入るので、`include/` だけは zlib ライセンス（huz-c62sdk と同じ）
 
 ## huzcc（src/cc）
 - `ccrun.*` だけ。huzcp、huzc、huzas、huzlk の `run()` を、同じプログラムの中で順に呼ぶ。ほかの `.exe` を探さないので、置き場所を選ばない
