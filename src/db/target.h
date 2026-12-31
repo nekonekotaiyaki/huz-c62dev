@@ -11,7 +11,7 @@
 //     同じところに来るが、プログラムは止まらない。文字の表示と、ファイルの読み書きに
 //     対応する（0x82 キー入力は、まだ）。続くデータの形は、FXDB の受け方から分かったこと（huz-c62env の docs/rom-design.md 4 節）
 // 【CAUTION】
-//   - レジスタの 0xA8 バイトの並びは、r0〜r31、PSW、PIR、PC の位置だけを使う（ほかは未確認）
+//   - レジスタの 0xA8 バイトの並びは、r0〜r31、EIPC、FEPC、PSW、PIR、PC の位置だけを使う（ほかは未確認）
 //   - 命令 0x41 の意味は分からない。ドライバに合わせて送る
 //--------------------------------------------------------------------------------------------------
 #ifndef	__C62DEV_DB_TARGET_H__
@@ -27,6 +27,7 @@
 #define	TARGET_REG_SP			(3)
 #define	TARGET_REG_LP			(31)
 #define	TARGET_STATUS_KEYBREAK	(0x01)
+#define	TARGET_STATUS_DOUBLE	(0x04)		// 二重例外
 #define	TARGET_STATUS_SOFTBREAK	(0x07)		// trap $1F
 #define	TARGET_STATUS_BRK_FIRST	(0x12)		// trap $10
 #define	TARGET_STATUS_BRK_LAST	(0x19)		// trap $17
@@ -48,6 +49,8 @@ struct TARGETREGS {
 	u32		psw;
 	u32		pir;
 	u32		pc;
+	u32		eipc;			// 割り込みの処理中なら、戻り先
+	u32		fepc;
 };
 
 class Target {
@@ -60,6 +63,9 @@ public:
 	bool writeMemory(u32 address, const u8 *data, u32 size);
 	bool readRegs(TARGETREGS *regs);
 	bool stop();
+
+	// 止まっているプログラムの PC だけを変える
+	bool writePc(u32 address);
 
 	// 次の resume で、start のとおりに動くようにする（まだ動かさない）
 	bool prepare(const TARGETSTART *start);
@@ -86,8 +92,10 @@ public:
 	bool isStopped() const;
 	const std::string &error() const;
 
+	// 使う側が見つけた失敗を、error() に入れて、false を返す
+	bool fail(const std::string &message);
+
 private:
-	bool Fail(const std::string &message);
 	bool SendCommand(u32 cmd);
 	bool SendWords(u32 a, u32 b);
 	bool Recv(u8 *data, u32 size);

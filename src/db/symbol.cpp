@@ -111,6 +111,7 @@ void SymbolTable::load(const hufile::HUFILE *ex)
 		}
 		mSymbols[s.name] = address;
 	}
+	MakeNames();
 }
 //--------------------------------------------------------------------------------------------------
 // loadSymbolFile
@@ -142,6 +143,7 @@ bool SymbolTable::loadSymbolFile(const std::vector<u8> *data)
 		pos += size;
 	}
 	mSymbols.swap(symbols);
+	MakeNames();
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
@@ -171,6 +173,22 @@ bool SymbolTable::find(const std::string &name, u32 *address) const
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
+// findName
+// Desc		: その番地の名前を調べる
+// Param	: アドレス
+//			: 格納先
+// Return	: あれば true
+//--------------------------------------------------------------------------------------------------
+bool SymbolTable::findName(u32 address, std::string *name) const
+{
+	auto it = mNames.find(address);
+	if (it == mNames.end()) {
+		return (false);
+	}
+	*name = it->second;
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
 // symbols
 // Desc		: 全部のシンボル
 // Param	: なし
@@ -179,6 +197,27 @@ bool SymbolTable::find(const std::string &name, u32 *address) const
 const std::map<std::string, u32> *SymbolTable::symbols() const
 {
 	return (&mSymbols);
+}
+//--------------------------------------------------------------------------------------------------
+// private
+//--------------------------------------------------------------------------------------------------
+// MakeNames
+// Desc		: アドレスから名前を引く表を作る。リンカーが作った名前（_S、_E で始まる）は、ほかになければ使う
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void SymbolTable::MakeNames()
+{
+	mNames.clear();
+	for (int i = 0; i < 2; i++) {
+		// 先に入れたほうが残る
+		for (const auto &s : mSymbols) {
+			bool isLinker = (s.first.compare(0, 2, "_S") == 0) || (s.first.compare(0, 2, "_E") == 0);
+			if (isLinker == (i != 0)) {
+				mNames.insert(std::make_pair(s.second, s.first));
+			}
+		}
+	}
 }
 
 }	// db
