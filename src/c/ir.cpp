@@ -22,6 +22,7 @@ INST emptyInst(CIrOp op)
 	i.cond = CCOND_EQ;
 	i.isFloat = false;
 	i.isSigned = false;
+	i.isVolatile = false;
 	i.size = 4;
 	i.dst = -1;
 	i.a = none;

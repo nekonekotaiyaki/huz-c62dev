@@ -189,6 +189,7 @@ int Generator::Load(const CTYPE *type, const PLACE *place)
 	i->place = p;
 	i->size = sizeOf(type);
 	i->isSigned = !isUnsigned(type);
+	i->isVolatile = ((type->qual & CQUAL_VOLATILE) != 0);
 	return (reg);
 }
 //--------------------------------------------------------------------------------------------------
@@ -207,6 +208,7 @@ void Generator::Store(const CTYPE *type, const PLACE *place, OPERAND x)
 	i->a = RegOperand(reg);
 	i->place = p;
 	i->size = sizeOf(type);
+	i->isVolatile = ((type->qual & CQUAL_VOLATILE) != 0);
 }
 //--------------------------------------------------------------------------------------------------
 // RegPlace

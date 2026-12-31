@@ -68,6 +68,8 @@ enum CCalc {
 	CCALC_SHR,		// 0 を入れる
 	CCALC_SAR,		// 符号を入れる
 	CCALC_NOT,		// dst = ~b
+	CCALC_MULH,		// 掛け算の結果の、上の32ビット（符号あり）
+	CCALC_MULHU,	// 同じ（符号なし）
 	CCALC_FADD,
 	CCALC_FSUB,
 	CCALC_FMUL,
@@ -120,6 +122,7 @@ struct INST {
 	CCond		cond;
 	bool		isFloat;	// CIR_BRANCH と CIR_SET
 	bool		isSigned;	// CIR_LOAD と CIR_EXTEND
+	bool		isVolatile;	// CIR_LOAD と CIR_STORE。まとめたり、消したりしてはいけない
 	u32			size;		// CIR_LOAD、CIR_STORE、CIR_EXTEND、CIR_IN、CIR_OUT
 	int			dst;		// なければ -1
 	OPERAND		a;

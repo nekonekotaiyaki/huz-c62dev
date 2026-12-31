@@ -21,6 +21,12 @@ add_library(c62dev_c STATIC
 	gen.h
 	gen.cpp
 	gen_expr.cpp
+	flow.h
+	flow.cpp
+	opt.h
+	opt.cpp
+	opt_value.cpp
+	opt_reduce.cpp
 	regalloc.h
 	regalloc.cpp
 	emit.h

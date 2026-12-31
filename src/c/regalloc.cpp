@@ -3,15 +3,15 @@
 // Desc		: huzc のレジスタの割り当て
 //--------------------------------------------------------------------------------------------------
 #include "regalloc.h"
+#include "flow.h"
 #include <algorithm>
 #include <map>
 
 namespace c62dev {
 namespace c {
 
+#define	CREG_USABLE			(0x3FFFFC00u)	// 割り当てに使うレジスタ。rg0-rg9 と rs0-rs9
 #define	CALLOC_ROUND_MAX	(40)		// スタックに置いて、やり直す回数の上限
-
-typedef std::vector<u64>	BITS;
 
 // 値が使われている範囲。命令 i は、2i で読んで、2i+1 で書く
 struct RANGE {
@@ -25,113 +25,6 @@ struct RANGE {
 	int		color;		// 割り当てたレジスタ
 };
 
-struct BLOCK {
-	size_t	first;
-	size_t	last;		// この番号も入る
-	int		next[2];	// 次のブロック。なければ -1
-	BITS	liveIn;
-	BITS	liveOut;
-};
-
-//--------------------------------------------------------------------------------------------------
-// IsClobber
-// Desc		: rg0-rg9 を壊す命令か
-// Param	: 命令
-// Return	: そうなら true
-//--------------------------------------------------------------------------------------------------
-static bool IsClobber(const INST *inst)
-{
-	return ((inst->op == CIR_CALL) || (inst->op == CIR_ASM));
-}
-//--------------------------------------------------------------------------------------------------
-// MakeBlocks
-// Desc		: 命令の並びを、途中に分岐も合流もない、ひと続きのかたまりに分ける
-// Param	: 関数
-//			: 格納先
-// Return	: なし
-//--------------------------------------------------------------------------------------------------
-static void MakeBlocks(const CODE *code, std::vector<BLOCK> *blocks)
-{
-	const std::vector<INST> *insts = &code->insts;
-	std::map<int, int> labels;
-	BLOCK b;
-	b.next[0] = -1;
-	b.next[1] = -1;
-	size_t top = 0;
-	for (size_t i = 0; i < insts->size(); i++) {
-		const INST *inst = &(*insts)[i];
-		bool isEnd = (inst->op == CIR_JUMP) || (inst->op == CIR_BRANCH) || ((i + 1) == insts->size()) || ((*insts)[i + 1].op == CIR_LABEL);
-		if (inst->op == CIR_LABEL) {
-			labels[inst->label] = (int)blocks->size();
-		}
-		if (isEnd) {
-			b.first = top;
-			b.last = i;
-			blocks->push_back(b);
-			top = i + 1;
-		}
-	}
-	for (size_t i = 0; i < blocks->size(); i++) {
-		const INST *last = &(*insts)[(*blocks)[i].last];
-		if ((last->op != CIR_JUMP) && ((i + 1) < blocks->size())) {
-			(*blocks)[i].next[0] = (int)i + 1;
-		}
-		if ((last->op == CIR_JUMP) || (last->op == CIR_BRANCH)) {
-			std::map<int, int>::const_iterator it = labels.find(last->label);
-			(*blocks)[i].next[1] = (it == labels.end()) ? -1 : it->second;
-		}
-	}
-}
-//--------------------------------------------------------------------------------------------------
-// FindLive
-// Desc		: かたまりの始まりと終わりで、まだ使われる値を調べる
-// Param	: 関数
-//			: かたまり
-// Return	: なし
-//--------------------------------------------------------------------------------------------------
-static void FindLive(const CODE *code, std::vector<BLOCK> *blocks)
-{
-	size_t words = (size_t)(code->nextReg - CIR_VIRTUAL + 63) / 64;
-	std::vector<BITS> uses(blocks->size(), BITS(words, 0));
-	std::vector<BITS> defs(blocks->size(), BITS(words, 0));
-	std::vector<int> regs;
-	for (size_t k = 0; k < blocks->size(); k++) {
-		BLOCK *b = &(*blocks)[k];
-		b->liveIn.assign(words, 0);
-		b->liveOut.assign(words, 0);
-		for (size_t i = b->first; i <= b->last; i++) {
-			regs.clear();
-			usedRegs(&code->insts[i], &regs);
-			for (size_t n = 0; n < regs.size(); n++) {
-				int v = regs[n] - CIR_VIRTUAL;
-				if ((v >= 0) && ((defs[k][v / 64] >> (v % 64)) & 1) == 0) {
-					uses[k][v / 64] |= 1ull << (v % 64);
-				}
-			}
-			int d = definedReg(&code->insts[i]) - CIR_VIRTUAL;
-			if (d >= 0) {
-				defs[k][d / 64] |= 1ull << (d % 64);
-			}
-		}
-	}
-	bool changed = true;
-	while (changed) {
-		changed = false;
-		for (size_t k = blocks->size(); k > 0; k--) {
-			BLOCK *b = &(*blocks)[k - 1];
-			for (size_t w = 0; w < words; w++) {
-				u64 out = 0;
-				for (int n = 0; n < 2; n++) {
-					out |= (b->next[n] >= 0) ? (*blocks)[b->next[n]].liveIn[w] : 0;
-				}
-				u64 in = uses[k - 1][w] | (out & ~defs[k - 1][w]);
-				changed = changed || (in != b->liveIn[w]) || (out != b->liveOut[w]);
-				b->liveIn[w] = in;
-				b->liveOut[w] = out;
-			}
-		}
-	}
-}
 //--------------------------------------------------------------------------------------------------
 // Extend
 // Desc		: 範囲を、その場所まで広げる
@@ -156,8 +49,8 @@ static void MakeRanges(const CODE *code, std::vector<RANGE> *ranges)
 	std::vector<BLOCK> blocks;
 	std::vector<int> regs;
 	std::vector<int> clobbers;
-	MakeBlocks(code, &blocks);
-	FindLive(code, &blocks);
+	makeBlocks(code, &blocks);
+	findLive(code, &blocks);
 	for (size_t k = 0; k < blocks.size(); k++) {
 		const BLOCK *b = &blocks[k];
 		for (size_t v = 0; v < ranges->size(); v++) {
@@ -171,7 +64,7 @@ static void MakeRanges(const CODE *code, std::vector<RANGE> *ranges)
 	}
 	for (size_t i = 0; i < code->insts.size(); i++) {
 		const INST *inst = &code->insts[i];
-		if (IsClobber(inst)) {
+		if (isClobber(inst)) {
 			clobbers.push_back((int)i * 2);
 		}
 		regs.clear();
@@ -190,10 +83,11 @@ static void MakeRanges(const CODE *code, std::vector<RANGE> *ranges)
 			r->weight++;
 		}
 		if ((inst->op == CIR_MOVE) && inst->a.isReg) {
-			if (d >= CIR_VIRTUAL) {
+			// 割り当てに使えないレジスタ（ra など）と同じにはできない
+			if ((d >= CIR_VIRTUAL) && ((inst->a.reg >= CIR_VIRTUAL) || (((CREG_USABLE >> inst->a.reg) & 1) != 0))) {
 				(*ranges)[d - CIR_VIRTUAL].hint = inst->a.reg;
 			}
-			if ((inst->a.reg >= CIR_VIRTUAL) && ((*ranges)[inst->a.reg - CIR_VIRTUAL].hint < 0)) {
+			if ((inst->a.reg >= CIR_VIRTUAL) && ((d >= CIR_VIRTUAL) || (((CREG_USABLE >> d) & 1) != 0)) && ((*ranges)[inst->a.reg - CIR_VIRTUAL].hint < 0)) {
 				(*ranges)[inst->a.reg - CIR_VIRTUAL].hint = d;
 			}
 		}
@@ -366,7 +260,7 @@ static void Spill(CODE *code, const std::vector<int> *spills, std::vector<int> *
 //--------------------------------------------------------------------------------------------------
 bool allocateRegs(CODE *code)
 {
-	u32 usable = 0x3FFFFC00 & ~code->reserved;
+	u32 usable = CREG_USABLE & ~code->reserved;
 	std::vector<int> added;
 	for (int round = 0; round < CALLOC_ROUND_MAX; round++) {
 		std::vector<RANGE> ranges;
