@@ -17,6 +17,9 @@
 #define	END_ADDRESS			(0x7EB0)		// main の戻り先。ROM のモニタの作業領域の、空いている所
 #define	TRAP_BREAK			(0x601F)		// trap $1F
 #define	TRAP_SIZE			(2)
+#define	BREAK_MAX			(32)
+#define	RAM_END				(0x200000)		// 主メモリの終わり。trap を置けるのは、ここより前だけ
+#define	LIST_COUNT			(16)			// 範囲を省略した l の、命令の数
 #define	SYMBOL_START		"__start"
 #define	SYMBOL_MAIN			"main"
 
@@ -142,6 +145,7 @@ Command::Command(Target *target, FILE *out)
 
 	mMain = 0;
 	mDumpAddress = 0;
+	mListAddress = 0;
 	mFailed = false;
 	mLineOpen = false;
 }
@@ -227,6 +231,18 @@ bool Command::ExecuteOne(const std::string &text)
 	std::string name = args[0];
 	args.erase(args.begin());
 
+	// t=8000 の形。= から後ろは、始めるアドレス
+	std::string start;
+	size_t equal = name.find('=');
+	if (equal != std::string::npos) {
+		start = name.substr(equal + 1);
+		name.resize(equal);
+		if (start.empty() || ((name != "t") && (name != "s") && (name != "u"))) {
+			Error("Bad parameter");
+			return (true);
+		}
+	}
+
 	if ((name == "d") || (name == "db")) {
 		Dump(1, &args);
 	}
@@ -257,6 +273,21 @@ bool Command::ExecuteOne(const std::string &text)
 	else if (name == "g") {
 		Go(false, &args);
 	}
+	else if (name == "b") {
+		SetBreak(&args);
+	}
+	else if ((name == "bc") || (name == "bd") || (name == "be") || (name == "br")) {
+		ChangeBreak(name[1], &args);
+	}
+	else if (name == "t") {
+		Step(false, start, &args);
+	}
+	else if ((name == "s") || (name == "u")) {
+		Step(true, start, &args);
+	}
+	else if (name == "l") {
+		List(&args);
+	}
 	else if (name == "xa") {
 		PrintRegs();
 	}
@@ -278,13 +309,22 @@ bool Command::ExecuteOne(const std::string &text)
 }
 //--------------------------------------------------------------------------------------------------
 // ParseAddress
-// Desc		: アドレスを読む。数値かシンボル。読めなければ、エラーを表示する
+// Desc		: アドレスを読む。数値か、シンボルか、今の PC（.）。読めなければ、エラーを表示する
 // Param	: 文字列
 //			: 格納先
 // Return	: 読めたら true
 //--------------------------------------------------------------------------------------------------
 bool Command::ParseAddress(const std::string &text, u32 *address)
 {
+	if (text == ".") {
+		TARGETREGS regs;
+		if (!mTarget->readRegs(&regs)) {
+			Error(mTarget->error());
+			return (false);
+		}
+		*address = regs.pc;
+		return (true);
+	}
 	bool isSymbol = (text.size() > 1) && (text[0] == '.');
 	if (!isSymbol && parseNumber(text, address)) {
 		return (true);
@@ -297,6 +337,40 @@ bool Command::ParseAddress(const std::string &text, u32 *address)
 	return (false);
 }
 //--------------------------------------------------------------------------------------------------
+// ParseRange
+// Desc		: 範囲を読む。「start」「start l長さ」「start end」（end を含む）。読めなければ、エラーを表示する
+// Param	: パラメータ
+//			: 先頭。省略したら、変えない
+//			: 長さ。省略したら、変えない
+// Return	: 読めたら true
+//--------------------------------------------------------------------------------------------------
+bool Command::ParseRange(const std::vector<std::string> *args, u32 *start, u64 *size)
+{
+	if ((args->size() >= 1) && !ParseAddress((*args)[0], start)) {
+		return (false);
+	}
+	if (args->size() == 2) {
+		const std::string &a = (*args)[1];
+		u32 v = 0;
+		if (((a[0] == 'l') || (a[0] == 'L')) && parseNumber(a.substr(1), &v)) {
+			*size = v;
+			return (true);
+		}
+		if (!ParseAddress(a, &v)) {
+			return (false);
+		}
+		if (v >= *start) {
+			*size = (u64)v - *start + 1;
+			return (true);
+		}
+	}
+	if (args->size() >= 2) {
+		Error("Bad parameter");
+		return (false);
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
 // Dump
 // Desc		: メモリを表示する
 // Param	: 1つの大きさ（1、2、4）
@@ -307,29 +381,12 @@ void Command::Dump(u32 unit, const std::vector<std::string> *args)
 {
 	u32 start = mDumpAddress;
 	u64 size = DUMP_DEFAULT_SIZE;
-	bool ok = (args->size() <= 2);
-	if (ok && (args->size() >= 1)) {
-		if (!ParseAddress((*args)[0], &start)) {
-			return;
-		}
+	if (!ParseRange(args, &start, &size)) {
+		return;
 	}
-	if (ok && (args->size() == 2)) {
-		const std::string &a = (*args)[1];
-		u32 v = 0;
-		if (((a[0] == 'l') || (a[0] == 'L')) && parseNumber(a.substr(1), &v)) {
-			size = v;
-		}
-		else {
-			if (!ParseAddress(a, &v)) {
-				return;
-			}
-			ok = (v >= start);
-			size = (u64)v - start + 1;
-		}
-	}
-	if (!ok || ((u64)start + size > 0x100000000ull) || ((start % unit) != 0)) {
+	if (((u64)start + size > 0x100000000ull) || ((start % unit) != 0)) {
 		// 範囲を省略したときは、アドレス空間の終わりで切る 
-		if (ok && (args->size() < 2) && ((start % unit) == 0)) {
+		if ((args->size() < 2) && ((start % unit) == 0)) {
 			size = 0x100000000ull - start;
 		}
 		else {
@@ -411,6 +468,7 @@ bool Command::Prepare(const TARGETSTART *start)
 		}
 		mMain = start->address;
 	}
+	mListAddress = start->address;
 	return (mTarget->prepare(start));
 }
 //--------------------------------------------------------------------------------------------------
@@ -438,6 +496,7 @@ void Command::ReadProgram(bool isProgram, bool isSymbol, const std::vector<std::
 		if (!mSymbols.loadSymbolFile(&data)) {
 			Error(path + ": broken symbol file");
 		}
+		UpdateBreaks();
 		return;
 	}
 	hufile::HUFILE ex;
@@ -476,6 +535,7 @@ void Command::ReadProgram(bool isProgram, bool isSymbol, const std::vector<std::
 	}
 	if (isSymbol) {
 		mSymbols.load(&ex);
+		UpdateBreaks();
 	}
 	if (isProgram && isSymbol) {
 		// 次の g で、先頭から動くようにする。先頭が分からなければ、そのまま 
@@ -523,18 +583,27 @@ void Command::ReadBinary(const std::vector<std::string> *args)
 // Go
 // Desc		: 実行して、止まるまで待つ。CTRL+C が押されたら止める
 // Param	: rg なら true、g なら false
-//			: パラメータ
+//			: パラメータ。「[start][,stop]」
 // Return	: なし
 //--------------------------------------------------------------------------------------------------
 void Command::Go(bool isRun, const std::vector<std::string> *args)
 {
-	TARGETSTART start = { 0, false, 0, 0 };
-	if (args->size() > 1) {
+	// 「8000 ,8100」のように、空白が入っていてもよい
+	std::string text;
+	for (const auto &a : *args) {
+		text += a;
+	}
+	size_t comma = text.find(',');
+	std::string from = text.substr(0, comma);
+	std::string to = (comma == std::string::npos) ? "" : text.substr(comma + 1);
+	if ((args->size() > 1) && (comma == std::string::npos)) {
 		Error("Bad parameter");
 		return;
 	}
-	if (!args->empty()) {
-		if (!ParseAddress((*args)[0], &start.address)) {
+
+	TARGETSTART start = { 0, false, 0, 0 };
+	if (!from.empty()) {
+		if (!ParseAddress(from, &start.address)) {
 			return;
 		}
 	}
@@ -542,41 +611,234 @@ void Command::Go(bool isRun, const std::vector<std::string> *args)
 		Error("undefined symbol [" SYMBOL_MAIN "]");
 		return;
 	}
-	if ((start.address & 1) != 0) {
+	u32 target = 0;
+	if ((comma != std::string::npos) && !ParseAddress(to, &target)) {
+		return;
+	}
+	if (((start.address & 1) != 0) || ((target & 1) != 0) || (target >= RAM_END)) {
 		Error("Bad parameter");
 		return;
 	}
 	takeInterrupt();
 	mDecoder.flush();
 	mLineOpen = false;
-	bool isResume = !isRun && args->empty();
-	if ((!isResume && !Prepare(&start)) || !mTarget->resume()) {
+	bool isResume = !isRun && from.empty();
+	STOPSTATE stop;
+	bool isBreak = false;
+	if ((!isResume && !Prepare(&start)) || !RunTo((comma == std::string::npos) ? nullptr : &target, 0, &stop, &isBreak) ||
+		!ReportStop(&stop, isBreak)) {
+		Error(mTarget->error());
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// Execute
+// Desc		: trap を置いてから動かして、止まるまで待つ。止まったら、置いた trap を元の命令に戻す
+// Param	: trap を置く番地
+//			: 止まった様子の格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::Execute(const std::set<u32> *traps, STOPSTATE *stop)
+{
+	const u8 trap[TRAP_SIZE] = { (u8)(TRAP_BREAK & 0xFF), (u8)(TRAP_BREAK >> 8) };
+	std::map<u32, std::vector<u8>> saved;
+	bool ok = true;
+	for (u32 address : *traps) {
+		std::vector<u8> code;
+		ok = mTarget->readMemory(address, TRAP_SIZE, &code) && mTarget->writeMemory(address, trap, TRAP_SIZE);
+		if (!ok) {
+			break;
+		}
+		saved[address] = code;
+	}
+	stop->status = 0;
+	takeInterrupt();
+	bool isAsked = false;
+	if (ok) {
+		ok = mTarget->resume() && WaitStop(&stop->status, &isAsked);
+	}
+
+	// 通信できるうちは、失敗しても元に戻す。失敗の理由は、最初のものを残す
+	for (const auto &t : saved) {
+		if (!mTarget->isStopped() || !mTarget->writeMemory(t.first, t.second.data(), TRAP_SIZE)) {
+			ok = false;
+			break;
+		}
+	}
+	if (!ok || !mTarget->readRegs(&stop->regs)) {
+		return (false);
+	}
+
+	// PC は、trap の次を指している。割り込みの処理中の trap は、二重例外になる。ROM は、それを key break と知らせてくる
+	u32 address = stop->regs.pc - TRAP_SIZE;
+	stop->isTrap = (traps->count(address) != 0) && ((stop->status == TARGET_STATUS_SOFTBREAK) ||
+		(stop->status == TARGET_STATUS_DOUBLE) || ((stop->status == TARGET_STATUS_KEYBREAK) && !isAsked));
+	if (stop->isTrap) {
+		stop->regs.pc = address;
+		return (mTarget->writePc(address));
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// WaitStop
+// Desc		: 動いているプログラムが止まるのを待つ。その間、プログラムが表示した文字を出す。CTRL+C が押されたら止める
+// Param	: 止まった理由の格納先
+//			: CTRL+C で止めようとしたかの格納先
+// Return	: 止まったら true
+//--------------------------------------------------------------------------------------------------
+bool Command::WaitStop(u32 *status, bool *isAsked)
+{
+	std::chrono::steady_clock::time_point limit;
+	*status = 0;
+	*isAsked = false;
+	while (*status == 0) {
+		if (takeInterrupt()) {
+			*isAsked = true;
+			limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(STOP_TIMEOUT);
+			if (!mTarget->requestBreak()) {
+				return (false);
+			}
+		}
+		bool ok = mTarget->waitStop(WAIT_STEP, status);
+		PrintText();
+		if (!ok) {
+			return (false);
+		}
+		if (*isAsked && (*status == 0) && (std::chrono::steady_clock::now() >= limit)) {
+			return (mTarget->fail("cannot stop the program (try rst)"));
+		}
+	}
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// StepOne
+// Desc		: 1命令だけ動かす。次の番地に trap を置く。次が ROM の中なら、戻ってくる所に置く
+// Param	: 止まった様子。regs に、今のレジスタを入れて渡す
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::StepOne(STOPSTATE *stop)
+{
+	INST inst;
+	if (!ReadInst(stop->regs.pc, &inst)) {
+		return (false);
+	}
+	u32 next = nextAddress(&inst, &stop->regs);
+	if (next >= RAM_END) {
+		// jal なら次の命令、jmp なら（引数を並べて ROM へ飛ぶだけの関数なので）呼び出し元に戻ってくる
+		next = isCall(&inst) ? (inst.address + inst.size) : (stop->regs.r[TARGET_REG_LP] & ~1u);
+	}
+	if (next >= RAM_END) {
+		char buf[48];
+		snprintf(buf, sizeof(buf), "$%08x is locked segment", next);
+		return (mTarget->fail(buf));
+	}
+	std::set<u32> traps;
+	traps.insert(next);
+	return (Execute(&traps, stop));
+}
+//--------------------------------------------------------------------------------------------------
+// RunTo
+// Desc		: ブレークポイントか、指定した番地か、ほかの理由で止まるまで動かす。今の番地のブレークポイントでは、止まらない
+// Param	: 止まる番地。なければ nullptr
+//			: 番地で止まるときの、sp の下限。これより小さければ、同じ関数がもう一度呼ばれた中なので、止まらない
+//			: 止まった様子の格納先
+//			: ブレークポイントで止まったかの格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::RunTo(const u32 *target, u32 sp, STOPSTATE *stop, bool *isBreak)
+{
+	*isBreak = false;
+	if (!mTarget->readRegs(&stop->regs)) {
+		return (false);
+	}
+	for (;;) {
+		std::set<u32> traps;
+		for (const auto &b : mBreaks) {
+			if (b.second.isEnabled) {
+				traps.insert(b.second.address);
+			}
+		}
+		if (target != nullptr) {
+			traps.insert(*target);
+		}
+		// 今の番地にも置くので、先に、その命令だけを動かす
+		bool ok = (traps.count(stop->regs.pc) != 0) ? StepOne(stop) : Execute(&traps, stop);
+		if (!ok) {
+			return (false);
+		}
+		if (!stop->isTrap) {
+			return (true);
+		}
+		*isBreak = PassBreak(stop->regs.pc);
+		if (*isBreak || ((target != nullptr) && (stop->regs.pc == *target) && (stop->regs.r[TARGET_REG_SP] >= sp))) {
+			return (true);
+		}
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// Step
+// Desc		: 1命令ずつ実行する。1つ進むごとに、次の命令を表示する
+// Param	: サブルーチンを、終わるまで1命令とみなすか
+//			: 始めるアドレス。空なら、今の PC から
+//			: パラメータ。回数
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::Step(bool isOver, const std::string &start, const std::vector<std::string> *args)
+{
+	u32 count = 1;
+	if ((args->size() > 1) || (!args->empty() && !parseNumber((*args)[0], &count))) {
+		Error("Bad parameter");
+		return;
+	}
+	u32 address = 0;
+	if (!start.empty()) {
+		if (!ParseAddress(start, &address)) {
+			return;
+		}
+		if ((address & 1) != 0) {
+			Error("Bad parameter");
+			return;
+		}
+	}
+	mDecoder.flush();
+	mLineOpen = false;
+	STOPSTATE stop;
+	if ((!start.empty() && !mTarget->writePc(address)) || !mTarget->readRegs(&stop.regs)) {
 		Error(mTarget->error());
 		return;
 	}
-	u32 status = 0;
-	bool asked = false;
-	std::chrono::steady_clock::time_point limit;
-	while (status == 0) {
-		if (takeInterrupt()) {
-			asked = true;
-			limit = std::chrono::steady_clock::now() + std::chrono::milliseconds(STOP_TIMEOUT);
-			if (!mTarget->requestBreak()) {
+	for (; count != 0; count--) {
+		INST inst;
+		u32 sp = stop.regs.r[TARGET_REG_SP];
+		if (!ReadInst(stop.regs.pc, &inst) || !StepOne(&stop)) {
+			Error(mTarget->error());
+			return;
+		}
+		bool isBreak = stop.isTrap && PassBreak(stop.regs.pc);
+		u32 back = inst.address + inst.size;
+		if (isOver && isCall(&inst) && stop.isTrap && !isBreak && (stop.regs.pc != back)) {
+			if (!RunTo(&back, sp, &stop, &isBreak)) {
 				Error(mTarget->error());
 				return;
 			}
 		}
-		bool ok = mTarget->waitStop(WAIT_STEP, &status);
-		PrintText();
-		if (!ok) {
+		if (!ReportStop(&stop, isBreak)) {
 			Error(mTarget->error());
 			return;
 		}
-		if (asked && (status == 0) && (std::chrono::steady_clock::now() >= limit)) {
-			Error("cannot stop the program (try rst)");
+		if (!stop.isTrap || isBreak || takeInterrupt()) {
 			return;
 		}
 	}
+}
+//--------------------------------------------------------------------------------------------------
+// ReportStop
+// Desc		: 止まった所を表示する。プログラムの表示が行の途中なら、改行してから
+// Param	: 止まった様子
+//			: ブレークポイントで止まったか
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::ReportStop(const STOPSTATE *stop, bool isBreak)
+{
 	std::string rest = mDecoder.flush();
 	if (!rest.empty()) {
 		printUtf8(mOut, rest);
@@ -586,39 +848,273 @@ void Command::Go(bool isRun, const std::vector<std::string> *args)
 		fputc('\n', mOut);
 		mLineOpen = false;
 	}
-	if (!PrintStop(status)) {
-		Error(mTarget->error());
+	mListAddress = stop->regs.pc;
+	if (!stop->isTrap) {
+		return (PrintStop(stop));
 	}
+	u32 no;
+	if (isBreak && FindBreak(stop->regs.pc, &no)) {
+		fprintf(mOut, "Break #%u at %08x\n", no, stop->regs.pc);
+	}
+	INST inst;
+	if (!ReadInst(stop->regs.pc, &inst)) {
+		return (false);
+	}
+	PrintInst(&inst);
+	return (true);
 }
 //--------------------------------------------------------------------------------------------------
 // PrintStop
-// Desc		: 止まった理由と、PC を表示する。main が終わったのなら、PC を main に戻す（FXDB と同じ）
-// Param	: 止まった理由
+// Desc		: 自分で置いた trap ではない理由で止まったときに、理由と PC を表示する。main が終わったのなら、PC を main に戻す（FXDB と同じ）
+// Param	: 止まった様子
 // Return	: 成功なら true
 //--------------------------------------------------------------------------------------------------
-bool Command::PrintStop(u32 status)
+bool Command::PrintStop(const STOPSTATE *stop)
 {
-	TARGETREGS regs;
-	if (!mTarget->readRegs(&regs)) {
-		return (false);
-	}
+	u32 status = stop->status;
+	u32 pc = stop->regs.pc;
 	// PC は、trap の次を指している 
-	if ((status == TARGET_STATUS_SOFTBREAK) && (regs.pc == END_ADDRESS + TRAP_SIZE)) {
+	if ((status == TARGET_STATUS_SOFTBREAK) && (pc == END_ADDRESS + TRAP_SIZE)) {
 		fprintf(mOut, "Program end.\n");
-		regs.pc = mMain;
+		pc = mMain;
 		TARGETSTART start = { mMain, true, MAIN_SP, END_ADDRESS };
 		if (!mTarget->prepare(&start)) {
 			return (false);
 		}
 	}
 	else if ((status >= TARGET_STATUS_BRK_FIRST) && (status <= TARGET_STATUS_BRK_LAST)) {
-		fprintf(mOut, "Break #%u at %08x\n", status - TARGET_STATUS_BRK_FIRST, regs.pc - TRAP_SIZE);
+		fprintf(mOut, "Break #%u at %08x\n", status - TARGET_STATUS_BRK_FIRST, pc - TRAP_SIZE);
 	}
 	else {
 		fprintf(mOut, "%s\n", statusText(status).c_str());
 	}
-	fprintf(mOut, "pc  = %08X\n", regs.pc);
+	fprintf(mOut, "pc  = %08X\n", pc);
+	mListAddress = pc;
 	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// FindBreak
+// Desc		: その番地の、有効なブレークポイントを探す
+// Param	: アドレス
+//			: 番号の格納先
+// Return	: あれば true
+//--------------------------------------------------------------------------------------------------
+bool Command::FindBreak(u32 address, u32 *no) const
+{
+	for (const auto &b : mBreaks) {
+		if (b.second.isEnabled && (b.second.address == address)) {
+			*no = b.first;
+			return (true);
+		}
+	}
+	return (false);
+}
+//--------------------------------------------------------------------------------------------------
+// PassBreak
+// Desc		: ブレークポイントを通ったことを数えて、止まるかを調べる
+// Param	: アドレス
+// Return	: 止まるなら true
+//--------------------------------------------------------------------------------------------------
+bool Command::PassBreak(u32 address)
+{
+	u32 no;
+	if (!FindBreak(address, &no)) {
+		return (false);
+	}
+	BREAKPOINT *b = &mBreaks[no];
+	b->count++;
+	return (b->count >= b->limit);
+}
+//--------------------------------------------------------------------------------------------------
+// SetBreak
+// Desc		: ブレークポイントを設定する。パラメータがなければ、一覧を表示する
+//			: 同じ番地にもうあれば、それを設定し直す
+// Param	: パラメータ。アドレスと、@回数
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::SetBreak(const std::vector<std::string> *args)
+{
+	if (args->empty()) {
+		PrintBreaks();
+		return;
+	}
+	BREAKPOINT b = { true, 0, 0, 1, "" };
+	if ((args->size() > 2) || ((args->size() == 2) && (((*args)[1][0] != '@') || !parseNumber((*args)[1], &b.limit)))) {
+		Error("Bad parameter");
+		return;
+	}
+	const std::string &text = (*args)[0];
+	if (text.find(':') != std::string::npos) {
+		Error("No source file");		// 行番号の情報は、まだ読めない
+		return;
+	}
+	if (!ParseAddress(text, &b.address)) {
+		return;
+	}
+	if ((b.address & 1) != 0) {
+		Error("Bad parameter");
+		return;
+	}
+	if (b.address >= RAM_END) {
+		char buf[48];
+		snprintf(buf, sizeof(buf), "$%08x is locked segment", b.address);
+		Error(buf);
+		return;
+	}
+	std::string name = ((text.size() > 1) && (text[0] == '.')) ? text.substr(1) : text;
+	u32 v;
+	if (((name != text) || !parseNumber(text, &v)) && mSymbols.find(name, &v)) {
+		b.name = name;
+	}
+	u32 no = 0;
+	for (const auto &old : mBreaks) {
+		if (old.second.address == b.address) {
+			mBreaks[old.first] = b;
+			return;
+		}
+		if (old.first == no) {
+			no++;			// 空いている、一番小さい番号
+		}
+	}
+	if (no >= BREAK_MAX) {
+		Error("Break point over");
+		return;
+	}
+	mBreaks[no] = b;
+}
+//--------------------------------------------------------------------------------------------------
+// ChangeBreak
+// Desc		: ブレークポイントを、削除、無効、有効にするか、回数を 0 に戻す
+// Param	: c、d、e、r（コマンドの2文字目）
+//			: パラメータ。番号（10進）か、*
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::ChangeBreak(char kind, const std::vector<std::string> *args)
+{
+	std::vector<u32> list;
+	for (const auto &a : *args) {
+		u32 no;
+		if (a == "*") {
+			for (const auto &b : mBreaks) {
+				list.push_back(b.first);
+			}
+		}
+		else if (parseNumber("@" + a, &no) && (mBreaks.count(no) != 0)) {
+			list.push_back(no);
+		}
+		else {
+			list.clear();
+			Error("Breakpoint list or '*' expected");
+			return;
+		}
+	}
+	if (args->empty()) {
+		Error("Breakpoint list or '*' expected");
+		return;
+	}
+	for (u32 no : list) {
+		switch (kind) {
+		case 'c':	mBreaks.erase(no);					break;
+		case 'd':	mBreaks[no].isEnabled = false;		break;
+		case 'e':	mBreaks[no].isEnabled = true;		break;
+		default:	mBreaks[no].count = 0;				break;
+		}
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// PrintBreaks
+// Desc		: ブレークポイントの一覧を表示する。形は FXDB.TXT の例に合わせた
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::PrintBreaks()
+{
+	for (const auto &b : mBreaks) {
+		std::string name;
+		fprintf(mOut, "%c %2u %08x [%u;%u]", b.second.isEnabled ? 'e' : 'd', b.first, b.second.address, b.second.count, b.second.limit);
+		if (mSymbols.findName(b.second.address, &name)) {
+			fprintf(mOut, " <%s>", name.c_str());
+		}
+		fputc('\n', mOut);
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// UpdateBreaks
+// Desc		: シンボルを読み直したあとに、名前で設定したブレークポイントを、新しいアドレスに付け替える
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::UpdateBreaks()
+{
+	for (auto &b : mBreaks) {
+		if (!b.second.name.empty() && !mSymbols.find(b.second.name, &b.second.address)) {
+			b.second.isEnabled = false;
+			b.second.name.clear();
+		}
+	}
+}
+//--------------------------------------------------------------------------------------------------
+// ReadInst
+// Desc		: 命令を1つ読む
+// Param	: アドレス
+//			: 格納先
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Command::ReadInst(u32 address, INST *inst)
+{
+	std::vector<u8> data;
+	if (!mTarget->readMemory(address, INST_SIZE_MAX, &data)) {
+		return (false);
+	}
+	*inst = fetchInst(address, data.data());
+	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// PrintInst
+// Desc		: 命令を1つ、逆アセンブルして表示する。シンボルのある番地なら、その前に名前の行を入れる
+// Param	: 命令
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::PrintInst(const INST *inst)
+{
+	std::string name;
+	if (mSymbols.findName(inst->address, &name)) {
+		fprintf(mOut, "%s:\n", name.c_str());
+	}
+	fprintf(mOut, "%08X : %s\n", inst->address, disassemble(inst, &mSymbols).c_str());
+}
+//--------------------------------------------------------------------------------------------------
+// List
+// Desc		: 逆アセンブルする
+// Param	: パラメータ。範囲
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+void Command::List(const std::vector<std::string> *args)
+{
+	u32 address = mListAddress;
+	u64 size = 0;
+	if (!ParseRange(args, &address, &size)) {
+		return;
+	}
+	if ((address & 1) != 0) {
+		Error("Bad parameter");
+		return;
+	}
+	u64 end = (args->size() == 2) ? ((u64)address + size) : 0x100000000ull;
+	takeInterrupt();
+	for (u32 i = 0; ((args->size() == 2) || (i < LIST_COUNT)) && (address < end) && !takeInterrupt(); i++) {
+		INST inst;
+		if (!ReadInst(address, &inst)) {
+			Error(mTarget->error());
+			return;
+		}
+		PrintInst(&inst);
+		address += inst.size;
+		mListAddress = address;
+		if (address == 0) {
+			break;				// アドレス空間の終わり
+		}
+	}
 }
 //--------------------------------------------------------------------------------------------------
 // PrintSymbols

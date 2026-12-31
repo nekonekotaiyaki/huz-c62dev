@@ -12,6 +12,8 @@ add_library(c62dev_db STATIC
 	console.cpp
 	symbol.h
 	symbol.cpp
+	disasm.h
+	disasm.cpp
 	target.h
 	target.cpp
 	command.h

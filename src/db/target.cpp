@@ -13,6 +13,8 @@
 #define	CMD_MEM_WRITE	(0x08)
 #define	CMD_BEFORE_RUN	(0x41)
 
+#define	CTX_EIPC		(0x80)
+#define	CTX_FEPC		(0x88)
 #define	CTX_PSW			(0x90)
 #define	CTX_PIR			(0x94)
 #define	CTX_PC			(0xA4)
@@ -146,7 +148,7 @@ bool Target::writeMemory(u32 address, const u8 *data, u32 size)
 			return (false);
 		}
 		if (!mLink->send(data, n)) {
-			return (Fail("connection closed"));
+			return (fail("connection closed"));
 		}
 		TARGETREGS regs;
 		if (!readRegs(&regs)) {
@@ -176,6 +178,8 @@ bool Target::readRegs(TARGETREGS *regs)
 	regs->psw = GetWord(ctx + CTX_PSW);
 	regs->pir = GetWord(ctx + CTX_PIR);
 	regs->pc = GetWord(ctx + CTX_PC);
+	regs->eipc = GetWord(ctx + CTX_EIPC);
+	regs->fepc = GetWord(ctx + CTX_FEPC);
 	return (true);
 }
 //--------------------------------------------------------------------------------------------------
@@ -201,6 +205,21 @@ bool Target::stop()
 	} while (status >= REQ_FIRST);
 	mStopped = true;
 	return (true);
+}
+//--------------------------------------------------------------------------------------------------
+// writePc
+// Desc		: 止まっているプログラムの、PC だけを変える
+// Param	: アドレス
+// Return	: 成功なら true
+//--------------------------------------------------------------------------------------------------
+bool Target::writePc(u32 address)
+{
+	u8 ctx[TARGET_CTX_SIZE];
+	if (!ReadContext(ctx)) {
+		return (false);
+	}
+	PutWord(ctx + CTX_PC, address);
+	return (WriteContext(ctx));
 }
 //--------------------------------------------------------------------------------------------------
 // prepare
@@ -255,7 +274,7 @@ bool Target::resume()
 		return (false);
 	}
 	if (!mLink->startProgram()) {
-		return (Fail("connection closed"));
+		return (fail("connection closed"));
 	}
 	if (!SendCommand(CMD_GO)) {
 		return (false);
@@ -279,7 +298,7 @@ bool Target::waitStop(u32 timeout, u32 *status)
 	u8 b;
 	s32 n = mLink->recv(&b, 1, timeout);
 	if (n < 0) {
-		return (Fail("connection closed"));
+		return (fail("connection closed"));
 	}
 	if ((n > 0) && (b >= REQ_FIRST)) {
 		return (Request(b));
@@ -321,7 +340,7 @@ void Target::closeFiles()
 bool Target::requestBreak()
 {
 	if (!mLink->breakProgram()) {
-		return (Fail("connection closed"));
+		return (fail("connection closed"));
 	}
 	return (true);
 }
@@ -336,7 +355,7 @@ bool Target::reset()
 	mStopped = false;
 	mFiles.closeAll();
 	if (!mLink->resetBoard()) {
-		return (Fail("cannot reset"));
+		return (fail("cannot reset"));
 	}
 	return (true);
 }
@@ -361,18 +380,18 @@ const std::string &Target::error() const
 	return (mError);
 }
 //--------------------------------------------------------------------------------------------------
-// private
-//--------------------------------------------------------------------------------------------------
-// Fail
+// fail
 // Desc		: 失敗の理由を覚えて、false を返す
 // Param	: 理由
 // Return	: false
 //--------------------------------------------------------------------------------------------------
-bool Target::Fail(const std::string &message)
+bool Target::fail(const std::string &message)
 {
 	mError = message;
 	return (false);
 }
+//--------------------------------------------------------------------------------------------------
+// private
 //--------------------------------------------------------------------------------------------------
 // SendCommand
 // Desc		: 命令の3バイトを送る
@@ -383,7 +402,7 @@ bool Target::SendCommand(u32 cmd)
 {
 	u8 b[3] = { 0x48, 0x75, (u8)cmd };
 	if (!mLink->send(b, sizeof(b))) {
-		return (Fail("connection closed"));
+		return (fail("connection closed"));
 	}
 	return (true);
 }
@@ -400,7 +419,7 @@ bool Target::SendWords(u32 a, u32 b)
 	PutWord(d, a);
 	PutWord(d + 4, b);
 	if (!mLink->send(d, sizeof(d))) {
-		return (Fail("connection closed"));
+		return (fail("connection closed"));
 	}
 	return (true);
 }
@@ -416,12 +435,12 @@ bool Target::Recv(u8 *data, u32 size)
 	while (size != 0) {
 		s32 n = mLink->recv(data, size, REPLY_TIMEOUT);
 		if (n < 0) {
-			return (Fail("connection closed"));
+			return (fail("connection closed"));
 		}
 		if (n == 0) {
 			// ずれたかもしれないので、次は止めるところから 
 			mStopped = false;
-			return (Fail("no answer from the ROM monitor (try rst)"));
+			return (fail("no answer from the ROM monitor (try rst)"));
 		}
 		data += n;
 		size -= (u32)n;
@@ -477,7 +496,7 @@ bool Target::SendWord(u32 value)
 {
 	u8 b[4];
 	PutWord(b, value);
-	return (mLink->send(b, sizeof(b)) || Fail("connection closed"));
+	return (mLink->send(b, sizeof(b)) || fail("connection closed"));
 }
 //--------------------------------------------------------------------------------------------------
 // ReadContext
@@ -500,7 +519,7 @@ bool Target::WriteContext(const u8 *ctx)
 	if (!SendCommand(CMD_CTX_WRITE)) {
 		return (false);
 	}
-	return (mLink->send(ctx, TARGET_CTX_SIZE) || Fail("connection closed"));
+	return (mLink->send(ctx, TARGET_CTX_SIZE) || fail("connection closed"));
 }
 //--------------------------------------------------------------------------------------------------
 // Request
@@ -543,7 +562,7 @@ bool Target::Request(u8 no)
 	}
 	char message[64];
 	snprintf(message, sizeof(message), "unsupported request (%02X) from the program", no);
-	return (Fail(message));
+	return (fail(message));
 }
 //--------------------------------------------------------------------------------------------------
 // RequestOpen
@@ -559,7 +578,7 @@ bool Target::RequestOpen()
 		return (false);
 	}
 	u8 fh = (u8)mFiles.open(name, mode);
-	return (mLink->send(&fh, 1) || Fail("connection closed"));
+	return (mLink->send(&fh, 1) || fail("connection closed"));
 }
 //--------------------------------------------------------------------------------------------------
 // RequestRead
@@ -586,7 +605,7 @@ bool Target::RequestRead()
 			total = (n < 0) ? -1 : (total + n);
 		}
 		if (!mLink->send(buf, size)) {
-			return (Fail("connection closed"));
+			return (fail("connection closed"));
 		}
 		rest -= size;
 	}

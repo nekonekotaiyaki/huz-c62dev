@@ -3,6 +3,7 @@
 // Desc		: huzdb の、ボードへの命令とコマンドのテスト。通信路と ROM のモニタは、にせもの
 //--------------------------------------------------------------------------------------------------
 #include "db/command.h"
+#include "db/disasm.h"
 #include "db/sjis.h"
 #include "db/symbol.h"
 #include "db/target.h"
@@ -95,6 +96,10 @@ public:
 		out.clear();
 		return (!closed);
 	}
+	// 動かしたときに通る番地。trap $1F が置いてあれば、そこで止まる
+	std::deque<u32> path;
+	u8 trapStatus = 0x07;
+
 	bool isReply;				// 動いているプログラムが、リクエストの返事を待っている
 	std::vector<u8> reply;
 
@@ -156,6 +161,17 @@ private:
 			switch (cmd) {
 			case 4:
 				stopped = false;
+				while (!stopped && !path.empty()) {
+					u32 pc = path.front();
+					path.pop_front();
+					if ((mem[pc] == 0x1F) && (mem[pc + 1] == 0x60)) {
+						u32 next = pc + 2;
+						for (u32 i = 0; i < 4; i++) {
+							ctx[0xA4 + i] = (u8)(next >> (i * 8));
+						}
+						Stop(trapStatus);
+					}
+				}
 				break;
 			case 5:
 				out.insert(out.end(), ctx, ctx + sizeof(ctx));
@@ -778,8 +794,146 @@ static void testFile(void)
 	CHECK(remove(name.c_str()) == 0);
 }
 
+static std::string Dis(u32 address, u16 a, u16 b)
+{
+	SymbolTable symbols;
+	const u8 data[4] = { (u8)a, (u8)(a >> 8), (u8)b, (u8)(b >> 8) };
+	INST inst = fetchInst(address, data);
+	return (disassemble(&inst, &symbols));
+}
+
+static u32 Next(u32 address, u16 a, u16 b, u32 psw)
+{
+	TARGETREGS regs = {};
+	regs.psw = psw;
+	regs.r[10] = 0x9001;
+	regs.eipc = 0x9100;
+	regs.fepc = 0x9200;
+	const u8 data[4] = { (u8)a, (u8)(a >> 8), (u8)b, (u8)(b >> 8) };
+	INST inst = fetchInst(address, data);
+	return (nextAddress(&inst, &regs));
+}
+
+static void testDisasm(void)
+{
+	CHECK(Dis(0, 0x014A, 0) == "mov       rg0,rg0");
+	CHECK(Dis(0, 0x4478, 0) == "add       #-$8,sp");
+	CHECK(Dis(0, 0x501F, 0) == "shl       #$1F,zero");
+	CHECK(Dis(0, 0x601F, 0) == "trap      $1F");
+	CHECK(Dis(0, 0x181F, 0) == "rts");
+	CHECK(Dis(0, 0x180A, 0) == "jmp       rg0");
+	CHECK(Dis(0, 0xA060, 0xFFFF) == "movea     #$FFFF,zero,sp");
+	CHECK(Dis(0, 0xA463, 0xFFF8) == "addi      #-$8,sp,sp");
+	CHECK(Dis(0, 0xCD43, 0xFFFC) == "ld.w      -4(sp),rg0");
+	CHECK(Dis(0, 0xDFE3, 0x0004) == "st.w      link,4(sp)");
+	CHECK(Dis(0, 0x70A5, 0) == "ldsr      tp,psw");
+	CHECK(Dis(0, 0x4942, 0) == "setfeq    rg0");
+	CHECK(Dis(0, 0x9A00, 0) == "nop");
+	CHECK(Dis(0, 0xF94B, 0x1800) == "mulf.s    rg1,rg0");
+	CHECK(Dis(0, 0x5800, 0) == ".dh       $5800");
+	// 飛び先。後ろ向きと、アドレス空間の一周
+	CHECK(Dis(0x8000, 0x8BFE, 0) == "bra       $00007FFE");
+	CHECK(Dis(0x8000, 0x8AFE, 0) == "bra       $000080FE");
+	CHECK(Dis(0x8000, 0xAFFF, 0xFFFE) == "jal       $00007FFE");
+	CHECK(Dis(0xFFFFFFF0, 0xA800, 0x0020) == "jr        $00000010");
+
+	// 次の番地
+	CHECK_EQ(Next(0x8000, 0x014A, 0, 0), 0x8002);
+	CHECK_EQ(Next(0x8000, 0xA060, 0, 0), 0x8004);
+	CHECK_EQ(Next(0x8000, 0x180A, 0, 0), 0x9000);
+	CHECK_EQ(Next(0x8000, 0xAC00, 0x100, 0), 0x8100);
+	CHECK_EQ(Next(0x8000, 0x6400, 0, 0x5000), 0x9100);
+	CHECK_EQ(Next(0x8000, 0x6400, 0, 0x9000), 0x9200);
+	// 条件分岐。条件の番号ごとに、成り立つフラグ（Z = 1、S = 2、OV = 4、CY = 8）
+	for (u32 cond = 0; cond < 16; cond++) {
+		for (u32 psw = 0; psw < 16; psw++) {
+			bool z = (psw & 1) != 0;
+			bool s = (psw & 2) != 0;
+			bool ov = (psw & 4) != 0;
+			bool cy = (psw & 8) != 0;
+			const bool taken[16] = { ov, cy, z, cy || z, s, true, s != ov, (s != ov) || z,
+				!ov, !cy, !z, !(cy || z), !s, false, s == ov, (s == ov) && !z };
+			CHECK_EQ(Next(0x8000, (u16)(0x8000 | (cond << 9) | 0x10), 0, psw), taken[cond] ? 0x8010 : 0x8002);
+		}
+	}
+}
+
+static void SetPc(FakeBoard *b, u32 pc)
+{
+	for (u32 i = 0; i < 4; i++) {
+		b->ctx[0xA4 + i] = (u8)(pc >> (i * 8));
+	}
+}
+
+static void testBreak(void)
+{
+	FakeBoard b;
+	Target t(&b);
+	bool failed;
+	// 8000 から、2バイトの mov が並んでいるプログラム
+	auto isClean = [&b]() {
+		for (u32 i = 0x8000; i < 0x8100; i++) {
+			if (b.mem[i] != 0) {
+				return (false);
+			}
+		}
+		return (true);
+	};
+	CHECK(t.stop());
+	SetPc(&b, 0x8000);
+
+	CHECK(Run(&b, &t, "b 8010") == "");
+	CHECK(Run(&b, &t, "b 8020 @2;b") == "e  0 00008010 [0;1]\ne  1 00008020 [0;2]\n");
+	b.path = { 0x8000, 0x8010, 0x8020 };
+	CHECK(Run(&b, &t, "g") == "Break #0 at 00008010\n00008010 : mov       zero,zero\n");
+	CHECK_EQ(b.word(0xA4), 0x8010);
+	CHECK(isClean());
+
+	// 止まった所から続けるときは、先に1命令だけ動かす。2回目で止まる
+	b.path = { 0x8010, 0x8012, 0x8012, 0x8014, 0x8020, 0x8020, 0x8022, 0x8022, 0x8024, 0x8020 };
+	CHECK(Run(&b, &t, "g") == "Break #1 at 00008020\n00008020 : mov       zero,zero\n");
+	CHECK(isClean());
+	CHECK(Run(&b, &t, "b") == "e  0 00008010 [1;1]\ne  1 00008020 [2;2]\n");
+	CHECK(Run(&b, &t, "bd 0;br 1;b") == "d  0 00008010 [1;1]\ne  1 00008020 [0;2]\n");
+	CHECK(Run(&b, &t, "be *;bc 1;b") == "e  0 00008010 [1;1]\n");
+
+	// 終わりの番地。割り込みの処理中（key break と知らされる）でも、置いた所なら止まったとみなす
+	b.trapStatus = 0x01;
+	b.path = { 0x8030, 0x8040 };
+	CHECK(Run(&b, &t, "bc *;g 8030 ,8040") == "00008040 : mov       zero,zero\n");
+	b.trapStatus = 0x07;
+	b.path = { 0x8050, 0x8052, 0x8052, 0x8054 };
+	CHECK(Run(&b, &t, "t=8050 2") == "00008052 : mov       zero,zero\n00008054 : mov       zero,zero\n");
+	CHECK(isClean());
+
+	// 自分で置いていない trap は、これまでどおり
+	b.mem[0x8061] = 0x60;
+	b.mem[0x8060] = 0x1F;
+	b.path = { 0x8060 };
+	CHECK(Run(&b, &t, "g") == "soft break\npc  = 00008062\n");
+	CHECK(Run(&b, &t, "l 8060 l4") == "00008060 : trap      $1F\n00008062 : mov       zero,zero\n");
+
+	const char *bad[] = { "b 8001", "b 200000", "b nosuch", "b a.c:5", "b 8000 3", "bc", "bc 0", "bc x", "t=", "g=8000", "t x", "t 1 2",
+		"l 8001", "g 8000 8010", "g ,8001" };
+	for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+		Run(&b, &t, bad[i], &failed);
+		CHECK(failed);
+	}
+	for (u32 i = 0; i < 32; i++) {
+		char line[16];
+		snprintf(line, sizeof(line), "b %x", 0x9000 + i * 2);
+		CHECK(Run(&b, &t, line) == "");
+	}
+	CHECK(Run(&b, &t, "b 9100") == "Break point over\n");
+	CHECK(Run(&b, &t, "bc 5;b 9100;bd 5") == "");
+	CHECK(Run(&b, &t, "b").find("d  5 00009100 [0;1]\n") != std::string::npos);
+	CHECK_EQ(b.early, 0);
+}
+
 int main(void)
 {
+	testDisasm();
+	testBreak();
 	testNumber();
 	testTarget();
 	testDump();

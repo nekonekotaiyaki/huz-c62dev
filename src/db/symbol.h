@@ -34,11 +34,17 @@ public:
 	bool isEmpty() const;
 	bool find(const std::string &name, u32 *address) const;
 
+	// その番地の名前。同じ番地にいくつもあれば、リンカーが作ったもの（_S、_E で始まる）ではないほう。なければ false
+	bool findName(u32 address, std::string *name) const;
+
 	// 名前 → アドレス。名前順
 	const std::map<std::string, u32> *symbols() const;
 
 private:
+	void MakeNames();
+
 	std::map<std::string, u32>	mSymbols;
+	std::map<u32, std::string>	mNames;			// アドレス → 名前
 };
 
 // ワイルドカードに合うか。* は何文字でも、? は1文字、[x..y] は x から y までの1文字
