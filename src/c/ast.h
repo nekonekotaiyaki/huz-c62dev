@@ -209,6 +209,7 @@ struct STMT {
 #define	COPT_REGISTER	(0x08)		// -r
 #define	COPT_COMMON		(0x10)		// -s
 #define	COPT_VARIABLE	(0x20)		// -v
+#define	COPT_ALL		(COPT_COPY | COPT_DEAD | COPT_REGISTER | COPT_COMMON | COPT_VARIABLE)	// -O
 
 struct FUNCTION {
 	SYMBOL		*symbol;

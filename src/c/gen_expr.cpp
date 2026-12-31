@@ -626,7 +626,7 @@ OPERAND Generator::ReadLeft(const NODE *x, const PLACE *place)
 		return (RegOperand(Load(x->type, place)));
 	}
 	// ビットフィールド。4バイトの箱から取り出す 
-	int reg = Load(mUnit->types.basic(CTYPE_UINT), place);
+	int reg = Load(mUnit->types.qualified(mUnit->types.basic(CTYPE_UINT), x->type->qual), place);
 	bool isUnsignedField = isUnsigned(x->type);
 	if (isUnsignedField && ((x->bitPos + x->bitWidth) == 32)) {
 		return (Calculate(CNODE_SHR, mUnit->types.basic(CTYPE_UINT), RegOperand(reg), Constant((s32)x->bitPos)));
@@ -669,13 +669,14 @@ OPERAND Generator::WriteLeft(const NODE *x, const PLACE *place, OPERAND value, b
 		return (value.isReg ? v : value);
 	}
 	const CTYPE *uintType = mUnit->types.basic(CTYPE_UINT);
+	const CTYPE *boxType = mUnit->types.qualified(uintType, x->type->qual);		// volatile を残す
 	if (x->bitWidth == 32) {
 		OPERAND v = RegOperand(ToReg(value));
-		Store(uintType, place, v);
+		Store(boxType, place, v);
 		return (v);
 	}
 	u32 mask = (1u << x->bitWidth) - 1;
-	int old = Load(uintType, place);
+	int old = Load(boxType, place);
 	OPERAND bits;
 	if (!value.isReg) {
 		bits = Constant((s32)(((u32)value.value & mask) << x->bitPos));
@@ -693,7 +694,7 @@ OPERAND Generator::WriteLeft(const NODE *x, const PLACE *place, OPERAND value, b
 	if (bits.isReg || (bits.value != 0)) {
 		rest = Calculate(CNODE_OR, uintType, rest, bits);
 	}
-	Store(uintType, place, rest);
+	Store(boxType, place, rest);
 	if (!want) {
 		return (Constant(0));
 	}

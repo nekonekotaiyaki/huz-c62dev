@@ -405,7 +405,7 @@ static std::string Compile(const std::string *source, bool optimize, std::string
 	c::MessageList messages;
 	c::CCONFIG config;
 	c::initConfig(&config);
-	config.optimize |= optimize ? COPT_REGISTER : 0;
+	config.optimize |= optimize ? COPT_ALL : 0;
 	c::Parser parser(&unit, &messages);
 	unit.files.push_back(name);
 	bool ok = parser.run(&text, &config);
@@ -646,7 +646,7 @@ static void TestExtension(void)
 	CHECK_STR(Main("", "int p = 0x400; __OUTPORTH(0x500, 0x12345); OUT(__INPORTW(p)); OUT(__INPORTB(0x80500000)); __OUTPORTB(p + 1, -1); OUT(__INPORTH(p));"), "9029 69 255 ");
 	CHECK_STR(Main("#pragma defseg(-C,mycode)\n#pragma defseg(-B,mybss)\n#pragma seg(mybss)\n#pragma seg(mycode)\n#pragma align(16)\nint x; int f(void) { x = 3; return x; }\n#pragma seg(cseg)\n#pragma seg(bseg)\nint y;", "OUT(f() + y);"), "3 ");
 	CHECK_STR(Main("int lo(int a) { return a; }", ""), "huzc: name is reserved by the assembler (lo)");
-	CHECK_STR(Main("void f(int a) { regmsk rg1-rg9, rs0-rs9; a = a * a; }", ""), "huzc: not enough registers (f)");
+	CHECK_STR(Main("int g(void); int f(int a, int b) { regmsk rg1-rg9, rs0-rs9; int c = g(); return (a * b) ^ (a - b) ^ c ^ (a / (b + c)); }", ""), "huzc: not enough registers (f)");
 }
 //--------------------------------------------------------------------------------------------------
 // TestPressure
@@ -675,9 +675,45 @@ static void TestPressure(void)
 	CHECK_STR(Main(outside, many), "9673 103 16 ");
 }
 
+//--------------------------------------------------------------------------------------------------
+// TestOptimize
+// Desc		: 最適化。定数の掛け算と割り算は、割る数を変数にしたものと比べる
+// Param	: なし
+// Return	: なし
+//--------------------------------------------------------------------------------------------------
+static void TestOptimize(void)
+{
+	static const char *const Numbers[] = { "1", "2", "3", "5", "6", "7", "9", "10", "11", "12", "13", "15", "20", "23", "25", "60", "63", "64", "65", "77", "84", "100",
+		"125", "127", "255", "256", "257", "360", "625", "641", "1000", "1023", "3600", "16667", "32768", "65535", "65536", "65537", "99999", "1000000", "715827883",
+		"0x3FFFFFFF", "0x40000000", "0x40000001", "0x7FFFFFFE", "0x7FFFFFFF" };
+	std::string outside = "int v[] = { 0, 1, 2, 3, 6, 7, 9, 10, 11, 63, 64, 99, 100, 101, 255, 256, 32767, 32768, 65535, 65536, 123456, 9999999, 10000000, 0x3FFFFFFF, 0x40000000, 0x7FFFFFF0, 0x7FFFFFFE, 0x7FFFFFFF };\nvolatile int d;\nint bad;\n";
+	std::string body = "int i, k;\n";
+	for (size_t i = 0; i < sizeof(Numbers) / sizeof(Numbers[0]); i++) {
+		std::string n = Numbers[i];
+		std::string f = "f" + std::to_string(i);
+		outside += "void " + f + "(int x) { int c; unsigned u, w; d = " + n + "; c = d; w = c; u = x;\n"
+			"if (x / " + n + " != x / c) bad++; if (x % " + n + " != x % c) bad++; if (x * " + n + " != x * c) bad++; if (x * -" + n + " != x * -c) bad++;\n"
+			"if (u / " + n + "u != u / w) bad++; if (u % " + n + "u != u % w) bad++; if ((x + 1) / " + n + " != (x + 1) / c) bad++; if (bad == 1) { bad++; OUT(x); OUT(c); } }\n";
+		body += "for (i = 0; i < 28; i++) { " + f + "(v[i]); " + f + "(-v[i]); " + f + "(v[i] + 0x80000001); }\n";
+	}
+	CHECK_STR(Main(outside, body + "OUT(bad);"), "0 ");
+	CHECK_STR(Main("", "unsigned u = 0xFFFFFFFF; OUT(u / 0x80000000); OUT(u / 0xC0000000); OUT(u % 0xFFFFFFFE); OUT((int)u / -7 + (int)(u >> 1) / -7);"), "1 1 1 -306783378 ");
+
+	// 読んだばかりの値を使い回すところに、書き込みが割り込む
+	CHECK_STR(Main("int g, h, a[4]; struct S { int x, y; } s; int f(int *p) { int t = g; *p = 9; return t * 10 + g; } int k(struct S *p, int *q) { int t = p->x + p->y; *q = 5; return t * 10 + p->x + p->y; } void z(void) { g++; }",
+		"g = 1; OUT(f(&g)); g = 1; OUT(f(&h)); s.x = 1; s.y = 2; OUT(k(&s, &s.y)); OUT(k(&s, &h)); h = g; z(); OUT(g - h); a[1] = 3; a[g & 1] = 4; OUT(a[1]); a[1] = 7; g = 1; a[g] += a[1]; OUT(a[1]);"),
+		"19 11 36 66 1 3 14 ");
+	CHECK_STR(Main("unsigned char b[4] = { 200, 1, 2, 3 }; char c; short w; int f(int x) { b[1] = b[0]; c = b[0]; w = b[0]; return (b[0] & 0x0F) + (b[0] & 0x1FF) + c + w + x; }", "OUT(f(1)); OUT(b[1]); unsigned short u = 0xFFF0; short i = u; OUT(i); OUT(u - 100000 - 1000);"),
+		"353 200 -16 -35480 ");
+	// ループの外に出すところ
+	CHECK_STR(Main("int m[3][5]; volatile int v; int n = 3; int sum(int k) { int i, j, s = 0; for (i = 0; i < n; i++) { for (j = 0; j < 5; j++) { m[i][j] = i * 1000 + j * 100000 + k; if (m[i][j] == 1234567) return -1; } s += m[i][4]; v++; } while (n < 100000) n += 77777; return s + n; }",
+		"OUT(sum(1)); OUT(v); OUT(n); n = 0; OUT(sum(1));"), "1358560 3 155557 155554 ");
+}
+
 int main()
 {
 	TestBasic();
+	TestOptimize();
 	TestStatement();
 	TestCall();
 	TestVariadic();

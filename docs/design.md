@@ -99,7 +99,8 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
 ## huzc（src/c）
 - `vartype.*` 型。`message.*` エラーと警告の番号。`clexer.*` 字句（文字列は、ここで Shift-JIS にする）。`ast.h` 構文木。
   `expr.*` 式の型の検査と、定数の計算。`parser.*` 構文（`parser_decl.cpp` 宣言、`parser_init.cpp` 初期値、`parser_stmt.cpp` 文、
-  `parser_expr.cpp` 式）。`ir.*` 中間の命令。`gen.cpp` と `gen_expr.cpp` 構文木から中間の命令を作る。`regalloc.*` レジスタの割り当て。
+  `parser_expr.cpp` 式）。`ir.*` 中間の命令。`gen.cpp` と `gen_expr.cpp` 構文木から中間の命令を作る。`flow.*` 命令の流れと、値の寿命。
+  `opt.*` 最適化（`opt_value.cpp` 値をまとめる、`opt_reduce.cpp` 定数の掛け算と割り算）。`regalloc.*` レジスタの割り当て。
   `emit.*` アセンブラの出力（`emit_data.cpp` は変数）。`dump.*` 構文木の表示。`crun.*` コマンドラインとファイル
 - 構文解析は手書きの再帰下降。型の検査は、木を作りながら行う。木には、暗黙の型変換が、すべて書いてある
 - エラーと警告の番号は、`FXCC.TXT` の8章と同じ。fxcc と違えたところは、`parser.h` と `expr.h` の冒頭
@@ -117,8 +118,10 @@ PIOLIB の `___pio_entry` は、r12 = 0xFFF00008 にして `jmp [r12]` で ROM �
   - ランダムに作った定数の式と構造体を、gcc（32ビット）の結果と比べた
 - コードの生成: 構文木 → 中間の命令（V810 の命令に近いが、レジスタの数に制限がない）→ レジスタの割り当て（リニアスキャン。足りなければ
   スタックに置く）→ アセンブラ。関数の呼び方は fxcc と同じ（`gen.h` の冒頭）で、SDK の `.A` や、fxcc で作った `.o` とつながる
+- 最適化は、中間の命令の上で、レジスタを割り当てる前に行う。することの一覧と、`volatile` の約束は、`opt.h` の冒頭
 - できたコードは、fxcc とは違う。動作が同じことを、次の方法で確かめた
   - ランダムに作ったプログラム1,400本を、huzc、huzas、huzlk に通して、c62emu の V810 で実行し、gcc の結果と比べた（`-O` なしと `-O`）
+  - 最適化を入れたあと、別の1,500本で、`-O` なしと `-O` の結果を比べた
   - 呼ぶ側と呼ばれる側の片方を fxcc、片方を huzc にした組み合わせ60組
   - ROM と CUBE と ROLLOUT を huzc で作って、エミュレータで動かし、元の `.EX` と画面を比べた（すべて同じ）
 - `test/c/test_gen.cpp` は、小さな V810 を持っていて、C のソースから実行までを通す

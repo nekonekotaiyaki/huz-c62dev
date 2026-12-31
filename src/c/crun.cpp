@@ -89,7 +89,7 @@ static bool ParseArgs(const std::vector<std::string> *args, CCOMMAND *cmd, std::
 			cmd->config.mergeStrings = true;
 		}
 		else if (*a == "-O") {
-			cmd->config.optimize |= COPT_REGISTER;
+			cmd->config.optimize |= COPT_ALL;
 		}
 		else if (*a == "-T") {
 			cmd->tree = true;

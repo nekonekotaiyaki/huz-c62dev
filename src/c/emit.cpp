@@ -5,6 +5,7 @@
 #include "emit.h"
 #include <stdio.h>
 #include <map>
+#include "opt.h"
 #include "parser.h"
 #include "regalloc.h"
 
@@ -272,11 +273,12 @@ void Emitter::AddressInst(const INST *i)
 void Emitter::CalcInst(const INST *i)
 {
 	static const char *const Names[] = {
-		"add", "sub", "mul", "div", "divu", "div", "divu", "and", "or", "xor", "shl", "shr", "sar", "not", "addf.s", "subf.s", "mulf.s", "divf.s",
+		"add", "sub", "mul", "div", "divu", "div", "divu", "and", "or", "xor", "shl", "shr", "sar", "not", "mul", "mulu", "addf.s", "subf.s", "mulf.s", "divf.s",
 	};
 	std::string dst = Registers[i->dst];
 	Op((i->calc >= CCALC_FADD) ? 4 : 2, std::string(Names[i->calc]) + "\t" + OperandText(&i->b) + "," + dst);
-	if ((i->calc == CCALC_MOD) || (i->calc == CCALC_MODU)) {
+	if ((i->calc == CCALC_MOD) || (i->calc == CCALC_MODU) || (i->calc == CCALC_MULH) || (i->calc == CCALC_MULHU)) {
+		// 余りと、掛け算の上の32ビットは、ut（r30）に入る
 		Op(2, "mov\tut," + dst);
 	}
 }
@@ -367,6 +369,10 @@ void Emitter::Inst(const INST *i)
 		CalcInst(i);
 		break;
 	case CIR_CALC3: {
+		if ((i->calc == CCALC_ADD) && (i->a.reg == i->dst)) {
+			AddTo(i->dst, i->dst, i->b.value);		// 小さい数なら、2バイトの add になる
+			break;
+		}
 		static const char *const Names[] = { "addi", "", "", "", "", "", "", "andi", "ori", "xori" };
 		Op(4, std::string(Names[i->calc]) + "\t#" + Hex((u32)i->b.value) + "," + a + "," + dst);
 		break;
@@ -607,6 +613,7 @@ void Emitter::Function(const FUNCTION *f)
 	CODE code;
 	mGenerator.run(f, &code);
 	Cleanup(&code);
+	optimize(&code);
 	if (!allocateRegs(&code)) {
 		mMessages->setPlace(&mUnit->files[s->file], s->line);
 		mMessages->error(CERR_REGISTERS, &s->name);
