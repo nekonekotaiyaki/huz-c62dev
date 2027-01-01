@@ -90,6 +90,7 @@ public:
 
 	bool reset();
 	bool isStopped() const;
+	bool isConnected() const;
 	const std::string &error() const;
 
 	// 使う側が見つけた失敗を、error() に入れて、false を返す

@@ -184,7 +184,7 @@ bool Command::takeInterrupt()
 // execute
 // Desc		: 1行を実行する。; で区切ったコマンドを、順に実行する
 // Param	: 行
-// Return	: 終了のコマンドなら false
+// Return	: 終了のコマンドか、通信が切れたなら false
 //--------------------------------------------------------------------------------------------------
 bool Command::execute(const std::string &line)
 {
@@ -195,7 +195,8 @@ bool Command::execute(const std::string &line)
 		bool isContinue = ExecuteOne(line.substr(pos, (e == std::string::npos) ? std::string::npos : e - pos));
 		// 止めるときに届いた文字など 
 		PrintText();
-		if (!isContinue) {
+		// 通信が切れたら、できることはもうないので、q と同じように終わる 
+		if (!isContinue || !mTarget->isConnected()) {
 			return (false);
 		}
 		if (e == std::string::npos) {

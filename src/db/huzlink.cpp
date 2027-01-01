@@ -68,6 +68,7 @@ HuzLink::HuzLink()
 	mSock = NO_SOCKET;
 	mStarted = false;
 	mHello = false;
+	mLost = false;
 	mResetDone = false;
 }
 //--------------------------------------------------------------------------------------------------
@@ -153,6 +154,7 @@ void HuzLink::close()
 	mRaw.clear();
 	mData.clear();
 	mHello = false;
+	mLost = false;
 	mResetDone = false;
 }
 //--------------------------------------------------------------------------------------------------
@@ -249,6 +251,16 @@ bool HuzLink::resetBoard()
 	return (mResetDone);
 }
 //--------------------------------------------------------------------------------------------------
+// isConnected
+// Desc		: つながっているか
+// Param	: なし
+// Return	: つながっているなら true。送るか受け取るときに、切れたことが分かると false になる
+//--------------------------------------------------------------------------------------------------
+bool HuzLink::isConnected() const
+{
+	return ((mSock != NO_SOCKET) && !mLost);
+}
+//--------------------------------------------------------------------------------------------------
 // private
 //--------------------------------------------------------------------------------------------------
 // SendPacket
@@ -291,6 +303,7 @@ bool HuzLink::SendAll(const u8 *data, size_t size)
 		}
 #endif
 		if (n <= 0) {
+			mLost = true;
 			return (false);
 		}
 		data += n;
@@ -325,15 +338,21 @@ s32 HuzLink::Receive(u32 timeout)
 			return (0);			// CTRL+C など。呼び出し側に戻す 
 		}
 #endif
+		mLost = true;
 		return (-1);
 	}
 	u8 buf[16384];
 	int n = (int)::recv((OSSOCKET)mSock, (char *)buf, sizeof(buf), 0);
 	if (n <= 0) {
+		mLost = true;
 		return (-1);
 	}
 	mRaw.insert(mRaw.end(), buf, buf + n);
-	return (Parse() ? 1 : -1);
+	if (!Parse()) {
+		mLost = true;
+		return (-1);
+	}
+	return (1);
 }
 //--------------------------------------------------------------------------------------------------
 // Parse

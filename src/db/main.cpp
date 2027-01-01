@@ -68,7 +68,7 @@ static bool ReadCommandFile(const char *path, std::vector<std::string> *lines)
 // Desc		: エントリー。引数のコマンドを実行してから、キーボードのコマンドを待つ（FXDB と同じ）
 // Param	: 引数の数
 //			: 引数
-// Return	: 終了コード。引数のコマンドのどれかが失敗したら 1
+// Return	: 終了コード。引数のコマンドのどれかが失敗するか、通信が切れたら 1
 //--------------------------------------------------------------------------------------------------
 int main(int argc, char **argv)
 {
@@ -137,6 +137,9 @@ int main(int argc, char **argv)
 			continue;
 		}
 		if (!command.execute(line)) {
+			if (!target.isConnected()) {
+				result = 1;
+			}
 			break;
 		}
 		fflush(stdout);

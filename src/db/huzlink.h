@@ -35,6 +35,7 @@ public:
 	virtual bool startProgram() override;
 	virtual bool breakProgram() override;
 	virtual bool resetBoard() override;
+	virtual bool isConnected() const override;
 
 private:
 	// コピー禁止 
@@ -51,6 +52,7 @@ private:
 	std::vector<u8>	mRaw;		// 届いて、まだ解釈していないもの
 	std::deque<u8>	mData;		// DATA の中身
 	bool			mHello;
+	bool			mLost;		// 通信が切れた（相手がおかしい場合も）
 	bool			mResetDone;
 };
 

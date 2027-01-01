@@ -355,7 +355,7 @@ bool Target::reset()
 	mStopped = false;
 	mFiles.closeAll();
 	if (!mLink->resetBoard()) {
-		return (fail("cannot reset"));
+		return (fail(mLink->isConnected() ? "cannot reset" : "connection closed"));
 	}
 	return (true);
 }
@@ -368,6 +368,16 @@ bool Target::reset()
 bool Target::isStopped() const
 {
 	return (mStopped);
+}
+//--------------------------------------------------------------------------------------------------
+// isConnected
+// Desc		: ボードとつながっているか
+// Param	: なし
+// Return	: つながっているなら true
+//--------------------------------------------------------------------------------------------------
+bool Target::isConnected() const
+{
+	return (mLink->isConnected());
 }
 //--------------------------------------------------------------------------------------------------
 // error
