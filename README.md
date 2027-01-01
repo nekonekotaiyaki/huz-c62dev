@@ -66,7 +66,7 @@ To run the `.ex`, start `huz` with the development configuration (`user/dev.cfg`
     s                    # step one instruction (over subroutines)
     l                    # disassemble
     xa                   # show the registers
-    q                    # quit
+    q                    # quit (if huz exits, huzdb also quits at the next command)
 
 Commands can also be given on the command line, as in `huzdb "y game.ex" rg`. The full list is at the top of `src/db/command.h`.
 

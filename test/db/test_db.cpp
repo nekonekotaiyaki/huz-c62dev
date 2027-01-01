@@ -96,6 +96,10 @@ public:
 		out.clear();
 		return (!closed);
 	}
+	bool isConnected() const override
+	{
+		return (!closed);
+	}
 	// 動かしたときに通る番地。trap $1F が置いてあれば、そこで止まる
 	std::deque<u32> path;
 	u8 trapStatus = 0x07;
@@ -326,6 +330,22 @@ static void testTarget(void)
 	CHECK(!t.readMemory(0, 1, &data));
 	CHECK(t.error() == "connection closed");
 	CHECK(!t.reset());
+	CHECK(t.error() == "connection closed");
+
+	// 切れたら、q と同じように終わる。同じ行の、後ろのコマンドは実行しない
+	FILE *fp = fopen("test_db2.out", "wb+");
+	{
+		FakeBoard b2;
+		Target t2(&b2);
+		Command command(&t2, fp);
+		CHECK(command.execute("rst"));
+		b2.closed = true;
+		CHECK(!command.execute("rst;rst"));
+		CHECK(command.failed());
+		CHECK_EQ(b2.resets, 2);
+	}
+	fclose(fp);
+	remove("test_db2.out");
 }
 
 static void testDump(void)

@@ -32,6 +32,9 @@ public:
 
 	// ボードをリセットして、終わるまで待つ。それまでに届いていたデータは捨てる。成功なら true
 	virtual bool resetBoard() = 0;
+
+	// つながっているか。送るか受け取るときに分かるので、切れてすぐには、分からない
+	virtual bool isConnected() const = 0;
 };
 
 }	// db
